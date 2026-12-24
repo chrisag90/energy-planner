@@ -1,1 +1,20 @@
-{"type":"module","private":true,"name":"energy-planner","scripts":{"test":"node --test","start":"python3 -m http.server 4173 -d app"}}
+{
+  "name": "energy-planner",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --test logic.test.mjs sync.test.mjs server.test.mjs backup.test.mjs",
+    "start": "node server/index.js",
+    "set-password": "node server/set-password.js",
+    "static": "python3 -m http.server 4173 -d app"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "zod": "^4.6.7"
+  }
+}

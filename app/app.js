@@ -1,4 +1,5 @@
 import * as L from './logic.js';
+import { diff, apply } from './sync.js';
 
 const STORE = 'energy-planner';
 const app = document.getElementById('app'), sayBox = document.getElementById('say');
@@ -9,16 +10,56 @@ const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMin
 const dayName = (k, weekday = 'long') => L.keyDate(k).toLocaleDateString('en-GB', { weekday });
 const minus = (n) => n < 0 ? '−' + -n : String(n);
 
-let S = load(), broken = false;
+// `sync` is what the server last confirmed. It is stored with the plan so the two can never drift apart.
+let sync = {}, S = load(), broken = false;
+let server = false, signedIn = false, busy = false, again = false, trouble = '', agents = 0;
 let seen = today(), cur = seen, view = '', form = null, checks = [], keep = null, snooze = {}, picks = null, wipe = false, sayTimer;
 
 function load() {
   let raw = null;
-  try { raw = localStorage.getItem(STORE); return raw ? L.sanitize(JSON.parse(raw)) : L.newState(); }
+  try { raw = localStorage.getItem(STORE); sync = {}; if (!raw) return L.newState();
+    const v = JSON.parse(raw); if (v._sync?.base) sync = { rev: v._sync.rev, base: L.sanitize(v._sync.base), wipe: !!v._sync.wipe }; return L.sanitize(v); }
   catch { if (raw) try { localStorage.setItem(STORE + '-damaged', raw); } catch {} return L.newState(); }
 }
-function save() {
-  try { localStorage.setItem(STORE, JSON.stringify(S)); broken = false; } catch { broken = true; }
+function store() {
+  try { localStorage.setItem(STORE, JSON.stringify(sync.base ? { ...S, _sync: sync } : S)); broken = false; } catch { broken = true; }
+}
+function save() { store(); push(); }
+
+// Syncing, used only when the app is served by its own server. Offline edits wait here until it answers.
+const post = (path, body = {}) => fetch('api/' + path, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(15000) });
+async function push() {
+  if (!server || !signedIn) return false;
+  if (busy) { again = true; return false; }
+  busy = true;
+  let ok = false, changed = false;
+  try {
+    const sent = L.sanitize(S), wiping = !!sync.wipe;
+    const res = await post('sync', { rev: sync.rev, changes: diff(sync.base || L.newState(), sent), wipe: wiping });
+    if (res.status === 401) { signedIn = false; changed = true; }
+    else if (!res.ok) throw new Error(String(res.status));
+    else {
+      const got = await res.json();
+      if (got.state) {
+        const base = L.sanitize(got.state), next = apply(base, diff(sent, S));
+        changed = Object.keys(diff(S, next)).length > 0;
+        S = next; sync = { rev: got.rev, base, wipe: !wiping && !!sync.wipe }; store();
+      }
+      ok = true;
+    }
+    if (trouble) { trouble = ''; changed = true; }
+  } catch { if (!trouble) { trouble = 'Not synced yet. Your changes are safe on this device.'; changed = view === 'settings'; } }
+  busy = false;
+  if (changed && view !== 'form') render();
+  if (again) { again = false; return push(); }
+  return ok;
+}
+async function connect() {
+  try {
+    const res = await fetch('api/me', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+    const me = res.ok && res.headers.get('content-type')?.includes('json') ? await res.json() : null;
+    if (me?.planner) { server = true; signedIn = me.signedIn; agents = me.agents || 0; }
+  } catch { if (sync.base) { server = signedIn = true; } }
 }
 const day = (k = cur) => S.days[k] || (S.days[k] = L.newDay());
 const clock = () => cur === today() ? nowMin() : cur > today() ? -1 : 1440;
@@ -144,10 +185,16 @@ const views = {
       <div class="end">${btn('hush', !list.length ? 'Start a quiet day' : keep.length === list.length ? 'Keep everything' : keep.length ? `Keep ${keep.length}, move the rest` : 'Move everything', { cls: 'main' })}</div>`;
   },
 
+  signin() {
+    return head('Energy planner', sync.base ? back : '') + `<form class="stack" data-signin><label class="f">Password<input id="password" type="password" autocomplete="current-password" required></label>
+      <p class="err" role="alert" id="signerr"></p><button class="main">Sign in</button></form>`;
+  },
+
   settings() {
     return head('Settings', back) + `<div class="bar"><div><h2>Points in a usual day</h2><p class="soft">Lower this if days keep running over.</p></div><div class="step">${btn('usual', '−', { v: -1, aria: 'One point less' })}<b>${S.usual}</b>${btn('usual', '+', { v: 1, aria: 'One point more' })}</div></div>
-      <div class="stack"><h2>Your data</h2><p class="soft">Everything stays in this browser on this device. Clearing browser data deletes it, so save a backup now and then.</p>
-      ${btn('export', 'Save a backup')}<label class="file">Restore a backup<input type="file" accept="application/json,.json" data-file></label></div>
+      <div class="stack"><h2>Your data</h2><p class="soft">${server ? (!signedIn ? 'Signed out. Changes are staying on this device.' : trouble || 'Saved on your server, with a copy on this device.') : 'Everything stays in this browser on this device. Clearing browser data deletes it, so save a backup now and then.'}</p>
+      ${btn('export', 'Save a backup')}<label class="file">Restore a backup<input type="file" accept="application/json,.json" data-file></label>${server && signedIn ? btn('signout', 'Sign out on this device') : ''}</div>
+      ${server && signedIn ? `<div class="stack"><h2>Claude</h2><p class="soft">${agents ? 'Connected. It can read and change your plan.' : 'Not connected.'}</p>${agents ? btn('unlink', 'Disconnect Claude') : ''}</div>` : ''}
       <div class="stack"><h2>Rest reminders</h2><p class="soft">These appear while the app is open. It can't alert you when it's closed.</p></div>
       <div class="end">${wipe ? `<p class="err">This deletes every day and every saved activity. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
   },
@@ -183,12 +230,8 @@ function river(rows, budget, tip, now) {
   }).join('')}</div>`;
 }
 
-const usualRest = () => Object.values(S.templates).filter((t) => t.kind === 'rest').sort((a, b) => b.uses - a.uses)[0] || { name: 'Quiet rest', kind: 'rest', base: 2, extras: [] };
-
-function remember(it) {
-  const k = L.tplKey(it.name), old = S.templates[k];
-  S.templates[k] = { name: it.name, kind: it.kind, base: it.base, extras: [...it.extras], uses: (old?.uses || 0) + 1, history: old && old.base === it.base ? old.history : [] };
-}
+const usualRest = () => L.usualRest(S);
+const remember = (it) => L.remember(S, it);
 function newForm() {
   const ends = day().items.map((i) => L.toMin(i.end)), c = clock();
   const start = Math.min(1380, Math.max(ends.length ? Math.max(...ends) : 540, c > 0 ? Math.ceil(c / 15) * 15 : 0));
@@ -196,10 +239,7 @@ function newForm() {
 }
 const use = (t) => { form = { ...form, name: t.name, kind: t.kind, base: t.base, extras: [...t.extras] }; };
 const find = (id, k = cur) => day(k).items.find((i) => i.id === id);
-function sendLater(it) {
-  S.later.push({ id: uid(), name: it.name, kind: it.kind, base: it.base, extras: [...it.extras] });
-  day().items = day().items.filter((i) => i !== it);
-}
+const sendLater = (it) => L.sendLater(S, cur, it, uid());
 
 const acts = {
   go: (v) => { if (view === 'week' && v === 'quiet') cur = today(); keep = null; picks = null; wipe = false; go(v); },
@@ -219,11 +259,9 @@ const acts = {
     f.err = !name ? 'Give it a name first.' : !f.start || !f.end ? 'Add both times.' : f.end <= f.start ? 'The end needs to be after the start, on the same day.' : '';
     if (f.err) return render();
     const { later, err, ...rest } = f, it = { ...rest, name, id: f.id || uid() };
-    const old = f.id && find(f.id);
-    if (old && (old.start !== it.start || old.end !== it.end)) delete it.status;
-    day().items = [...day().items.filter((i) => i.id !== it.id), it];
+    L.putItem(S, cur, it);
     if (later) S.later = S.later.filter((l) => l.id !== later);
-    remember(it); save(); go('today');
+    save(); go('today');
   },
   remove: (v) => { day().items = day().items.filter((i) => i.id !== v); save(); say('Removed'); go('today'); },
   later: (v) => { const i = find(v); if (i) { sendLater(i); save(); say(`${i.name} is waiting under Add activity`); } go('today'); },
@@ -238,10 +276,9 @@ const acts = {
   snooze: (v) => { snooze[v] = nowMin() + 10; go('today'); },
   skip: (v) => { const i = find(v, today()); if (i) i.status = 'skipped'; save(); say('Taken off today’s points'); go('today'); },
   felt: (v) => {
-    const [id, f] = v.split(':'), i = find(id, today()), t = S.templates[L.tplKey(i.name)];
-    if (i.felt === +f) delete i.felt; else i.felt = +f;
-    if (t) { t.history = t.history.filter((h) => h.id !== id); if (i.felt !== undefined) t.history.push({ id, felt: i.felt }); }
-    save(); render();
+    const [id, f] = v.split(':'), i = find(id, today());
+    if (i) { L.setFelt(S, i, i.felt === +f ? undefined : +f); save(); }
+    render();
   },
   learn: (v) => { const t = S.templates[v]; t.base = L.lesson(t).to; t.history = []; save(); say(`${t.name} now starts at ${t.base}`); render(); },
   unlearn: (v) => { S.templates[v].history = []; save(); render(); },
@@ -252,26 +289,45 @@ const acts = {
   loud: () => { day().quiet = false; save(); render(); },
   usual: (v) => { S.usual = Math.max(5, Math.min(60, S.usual + +v)); save(); render(); },
   export: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = `energy-planner-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
+  signout: async () => {
+    if (!await push()) { say("Can't sign out until your changes have synced"); return; }
+    try { if (!(await post('logout')).ok) throw 0; } catch { say("Couldn't sign out. Try again when you're online"); return; }
+    signedIn = false; sync = {}; S = L.newState(); try { localStorage.removeItem(STORE); } catch {} go('signin'); render();
+  },
+  unlink: async () => { try { if (!(await post('unlink')).ok) throw 0; agents = 0; say('Claude is disconnected'); } catch { say("Couldn't disconnect. Try again when you're online"); } render(); },
   askwipe: () => { wipe = true; render(); },
   unwipe: () => { wipe = false; render(); },
-  wipe: () => { S = L.newState(); wipe = false; cur = today(); save(); say('Everything deleted'); go('checkin'); },
+  wipe: () => { S = L.newState(); if (sync.base) sync.wipe = true; wipe = false; cur = today(); save(); say('Everything deleted'); go('checkin'); },
 };
 
 function render() {
   let v = location.hash.slice(1);
-  if (!views[v]) v = 'today';
+  if (!views[v] || (v === 'signin' && (!server || signedIn))) v = 'today';
+  if (server && !signedIn && !sync.base) v = 'signin';
   if (v === 'form' && !form) v = 'today';
   if (v === 'rest' && !restNow()) v = 'today';
   if (v === 'today' && cur === today()) { if (restNow()) v = 'rest'; else if (!S.days[cur]?.check) v = 'checkin'; }
   const moved = v !== view, el = document.activeElement, focus = !moved && el && (el.id ? '#' + el.id : el.dataset?.act ? `[data-act="${el.dataset.act}"][data-v="${CSS.escape(el.dataset.v)}"]` : null);
   view = v;
   document.body.classList.toggle('calm', v === 'rest');
-  app.innerHTML = (broken ? `<div class="note" role="alert"><p>This browser won't let the app save. Your changes will be lost when you close it.</p></div>` : '') + views[v]();
+  app.innerHTML = (broken ? `<div class="note" role="alert"><p>This browser won't let the app save. Your changes will be lost when you close it.</p></div>` : '') + (server && !signedIn && v !== 'signin' ? `<div class="note"><p>You're signed out. Changes are staying on this device.</p><div class="row">${btn('go', 'Sign in', { v: 'signin' })}</div></div>` : '') + views[v]();
   if (moved) { scrollTo(0, 0); app.querySelector('h1')?.focus({ preventScroll: true }); }
   else if (focus) app.querySelector(focus)?.focus({ preventScroll: true });
 }
 
 app.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset.v); });
+app.addEventListener('submit', async (e) => {
+  if (!('signin' in e.target.dataset)) return;
+  e.preventDefault();
+  const box = document.getElementById('password'), tell = (t) => { const el = document.getElementById('signerr'); if (el) el.textContent = t; };
+  tell('');
+  try {
+    const res = await post('login', { password: box.value });
+    if (res.status === 429) return tell('Too many tries. Wait 15 minutes, then try again.');
+    if (!res.ok) { box.value = ''; return tell("That password isn't right."); }
+    await connect(); await push(); go('today'); render();
+  } catch { tell("Can't reach the server. Check your connection."); }
+});
 app.addEventListener('input', (e) => { const k = e.target.dataset.in; if (k) form[k] = e.target.value; });
 app.addEventListener('change', async (e) => {
   if (e.target.dataset.in === 'name' && !form.id) { const t = S.templates[L.tplKey(form.name)]; if (t) { use(t); setTimeout(render); } }
@@ -288,6 +344,7 @@ addEventListener('storage', (e) => { if (e.key === STORE) { S = load(); if (view
 // Refresh the clock on the calm screens only, so nothing changes under your fingers.
 function beat() {
   if (document.hidden) return;
+  push();
   if (today() !== seen) { seen = cur = today(); picks = null; keep = null; go('today'); }
   else if (view === 'today' || (view === 'rest' && restNow()?.status === 'resting')) render();
 }
@@ -295,4 +352,7 @@ setInterval(beat, 20000);
 document.addEventListener('visibilitychange', beat);
 navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
-render();
+addEventListener('online', push);
+// Show the saved plan straight away when there is one; otherwise find out first whether to ask for a password.
+if (sync.base) render();
+connect().then(() => { render(); push(); });

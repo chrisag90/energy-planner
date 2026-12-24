@@ -102,6 +102,31 @@ export function week(state, today) {
   return { days, streak, limitDay: last === 6 ? shift(today, 1) : today, limit: limit && Math.max(1, Math.round(state.usual * limit)) };
 }
 
+// Edits shared by the app and the server. They change `state` in place.
+export const usualRest = (state) => Object.values(state.templates).filter((t) => t.kind === 'rest').sort((a, b) => b.uses - a.uses)[0]
+  || { name: 'Quiet rest', kind: 'rest', base: 2, extras: [] };
+export function remember(state, it) {
+  const k = tplKey(it.name), old = state.templates[k];
+  state.templates[k] = { name: it.name, kind: it.kind, base: it.base, extras: [...it.extras], uses: (old?.uses || 0) + 1, history: old && old.base === it.base ? old.history : [] };
+}
+export function putItem(state, key, it) {
+  const day = state.days[key] || (state.days[key] = newDay()), old = day.items.find((i) => i.id === it.id);
+  if (old && (old.start !== it.start || old.end !== it.end)) delete it.status;
+  day.items = [...day.items.filter((i) => i.id !== it.id), it];
+  remember(state, it);
+}
+export function sendLater(state, key, it, id) {
+  state.later.push({ id, name: it.name, kind: it.kind, base: it.base, extras: [...it.extras] });
+  state.days[key].items = state.days[key].items.filter((i) => i !== it);
+}
+export function setFelt(state, it, felt) {
+  const t = state.templates[tplKey(it.name)];
+  if (felt === undefined) delete it.felt; else it.felt = felt;
+  if (!t) return;
+  t.history = t.history.filter((h) => h.id !== it.id);
+  if (felt !== undefined) t.history.push({ id: it.id, felt });
+}
+
 // Imported files are untrusted: rebuild them field by field.
 export function sanitize(raw) {
   if (!raw || raw.v !== 1 || typeof raw.days !== 'object' || !raw.days) throw new Error('Not an energy planner backup');

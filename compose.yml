@@ -1,0 +1,20 @@
+# Needs a .env file with PUBLIC_URL, and a data folder owned by user 1000.
+services:
+  planner:
+    build: .
+    image: energy-planner:local
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 200m
+    pids_limit: 100
+    environment:
+      PUBLIC_URL: ${PUBLIC_URL:?Set PUBLIC_URL in .env}
+      TRUST_PROXY: "1"
+    ports: ["127.0.0.1:8092:4180"]
+    volumes: ["./data:/data"]
+    logging:
+      options: { max-size: 5m, max-file: "3" }

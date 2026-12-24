@@ -1,1 +1,3 @@
-{"version":"0.0.1","configurations":[{"name":"energy","runtimeExecutable":"python3","runtimeArgs":["-m","http.server","4173","-d","app"],"port":4173}]}
+{"version":"0.0.1","configurations":[
+{"name":"energy","runtimeExecutable":"python3","runtimeArgs":["-m","http.server","4173","-d","app"],"port":4173},
+{"name":"planner","runtimeExecutable":"node","runtimeArgs":["server/index.js"],"port":4180}]}

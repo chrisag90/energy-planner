@@ -2,3 +2,5 @@
 .env*
 *.local.json
 energy-planner-*.json
+node_modules/
+data/
