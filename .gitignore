@@ -1,4 +1,4 @@
 .DS_Store
 .env*
 *.local.json
-energy-planner-backup*.json
+energy-planner-*.json
