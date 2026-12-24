@@ -1,0 +1,298 @@
+import * as L from './logic.js';
+
+const STORE = 'energy-planner';
+const app = document.getElementById('app'), sayBox = document.getElementById('say');
+const esc = (v) => String(v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const today = () => L.dateKey(new Date());
+const nowMin = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
+const dayName = (k, weekday = 'long') => L.keyDate(k).toLocaleDateString('en-GB', { weekday });
+const minus = (n) => n < 0 ? '−' + -n : String(n);
+
+let S = load(), broken = false;
+let seen = today(), cur = seen, view = '', form = null, checks = [], keep = null, snooze = {}, picks = null, wipe = false, sayTimer;
+
+function load() {
+  let raw = null;
+  try { raw = localStorage.getItem(STORE); return raw ? L.sanitize(JSON.parse(raw)) : L.newState(); }
+  catch { if (raw) try { localStorage.setItem(STORE + '-damaged', raw); } catch {} return L.newState(); }
+}
+function save() {
+  try { localStorage.setItem(STORE, JSON.stringify(S)); broken = false; } catch { broken = true; }
+}
+const day = (k = cur) => S.days[k] || (S.days[k] = L.newDay());
+const clock = () => cur === today() ? nowMin() : cur > today() ? -1 : 1440;
+const restNow = () => (S.days[today()]?.items || []).find((i) => i.kind === 'rest' && i.status === 'resting')
+  || (S.days[today()]?.items || []).find((i) => i.kind === 'rest' && !i.status && nowMin() >= L.toMin(i.start) && nowMin() < L.toMin(i.end) && !(snooze[i.id] > nowMin()));
+
+function say(text) { sayBox.textContent = text; clearTimeout(sayTimer); sayTimer = setTimeout(() => { sayBox.textContent = ''; }, 3500); }
+function go(v) { if (location.hash === '#' + v) render(); else location.hash = v; }
+
+// Drawing pieces
+const btn = (act, label, { v = '', cls = '', on, aria } = {}) =>
+  `<button type="button" data-act="${act}" data-v="${esc(v)}" class="${cls}"${on === undefined ? '' : ` aria-pressed="${on}"`}${aria ? ` aria-label="${esc(aria)}"` : ''}>${label}</button>`;
+const head = (title, link = '') => `<div class="bar"><h1 tabindex="-1">${title}</h1>${link}</div>`;
+const back = btn('go', 'Back', { v: 'today', cls: 'link' });
+
+const views = {
+  checkin() {
+    const y = L.ratio(S, L.shift(today(), -1));
+    picks = picks || S.days[today()]?.check || { sleep: 1, yesterday: y === null ? 1 : y >= L.HEAVY ? 2 : y < 0.4 ? 0 : 1, noise: 0, food: 0 };
+    return head(new Date().getHours() < 12 ? 'Good morning' : 'Check in') + `<p class="soft">Four taps to set today's points.</p>`
+      + L.QUESTIONS.map((q) => `<div class="stack" role="group" aria-label="${esc(q.text)}"><h2>${q.text}</h2><div class="three">${q.options.map((o, i) => btn('pick', o[0], { v: q.id + ':' + i, on: picks[q.id] === i })).join('')}</div></div>`).join('')
+      + `<div class="end"><div class="points"><b>${L.budgetFrom(picks, S.usual)}</b><p>points for today.<br>A usual day is ${S.usual}.</p></div>
+      <div class="two">${btn('checked', 'Plan my day', { cls: 'main' })}${btn('checked', 'Quiet day', { v: 'quiet', cls: 'outline' })}</div></div>`;
+  },
+
+  today() {
+    const d = day(), isToday = cur === today(), now = clock(), budget = L.budgetOf(S, cur);
+    const other = isToday ? btn('day', 'Plan tomorrow', { v: L.shift(today(), 1), cls: 'link' }) : btn('day', 'Back to today', { v: today(), cls: 'link' });
+    const top = `<div class="bar"><span>${isToday ? dayName(cur) : 'Tomorrow, ' + dayName(cur)}</span>${other}</div>`;
+    const foot = `<div class="end"><div class="two">${btn('new', 'Add activity', { cls: 'main' })}${isToday ? btn('go', 'Review day', { v: 'review', cls: 'outline' }) : btn('go', 'Quiet day', { v: 'quiet', cls: 'outline' })}</div>
+      ${isToday ? btn('go', 'Something came up, or I need a break', { v: 'quick' }) : ''}
+      <div class="bar">${btn('go', 'Last seven days', { v: 'week', cls: 'link' })}${isToday ? btn('go', 'Check-in', { v: 'checkin', cls: 'link' }) : ''}${btn('go', 'Settings', { v: 'settings', cls: 'link' })}</div></div>`;
+    if (d.quiet) return top + `<h1 tabindex="-1" class="big">Quiet day</h1><p>${d.items.length ? 'Only these. The rest of the day is for resting.' : 'Nothing has to happen. The day is for resting.'}</p>
+      <div class="stack">${L.sorted(d.items).map((i) => `<button type="button" class="card${i.kind === 'rest' ? ' rest' : ''}" data-act="edit" data-v="${esc(i.id)}"><div><strong>${esc(i.name)}</strong><small>${i.start} to ${i.end}</small></div></button>`).join('')}</div>
+      ${btn('loud', 'Go back to planning with points', { cls: 'link' })}` + foot;
+    if (!d.items.length) {
+      const last = L.shift(cur, -7);
+      return top + `<h1 tabindex="-1">Nothing planned yet</h1><p class="soft">You have ${budget} points. Add the things you already know about, including rest.</p>
+        ${S.days[last]?.items.length ? btn('copy', `Copy last ${dayName(cur)}`, { v: last }) : ''}` + foot;
+    }
+    const rows = L.run(d.items, budget), left = rows.at(-1).after, tip = L.suggestRest(d, now, budget);
+    const dry = rows.find((r) => r.after < 0);
+    let title = left === 0 ? 'You finish with none left' : `You finish with ${left} left`;
+    if (dry) title = left < 0 ? `This plan needs ${-left} more than you have` : `You run out during ${esc(dry.it.name)}`;
+    const sub = isToday && now >= L.toMin(rows[0].it.start) ? `Around ${minus(L.energyAt(d.items, budget, now))} left now, from ${budget} this morning.` : `You start with ${budget} points.`;
+    let notes = '';
+    const w = L.week(S, today()), limit = w.limitDay === cur ? w.limit : null, need = L.spent(d);
+    if (limit && need > limit) notes += `<div class="note"><p>After the last few days, aim for ${limit} points or fewer. This plan uses ${need}.</p></div>`;
+    const drop = dry && L.costliestAhead(d.items, now);
+    if (drop) notes += `<div class="note"><p>Moving ${esc(drop.name)} to another day gives you ${-L.change(drop)} back.</p><div class="row">${btn('later', 'Move it', { v: drop.id })}</div></div>`;
+    if (tip?.type === 'tight') notes += `<div class="note"><p>There's no room to rest between ${esc(tip.from)} and ${esc(tip.to)}. Could one of them move?</p></div>`;
+    return top + `<div><h1 tabindex="-1">${title}</h1><p class="soft">${sub}</p></div>` + notes + river(rows, budget, tip, now) + foot;
+  },
+
+  form() {
+    const f = form, rest = f.kind === 'rest', total = f.base + f.extras.length;
+    const all = Object.values(S.templates).reverse().sort((a, b) => b.uses - a.uses), saved = all.slice(0, 6);
+    const known = S.templates[L.tplKey(f.name)];
+    return head(f.id ? 'Change this' : rest ? 'Add rest' : 'Add activity', btn('go', 'Cancel', { v: 'today', cls: 'link' }))
+      + `<div class="two">${btn('kind', 'Uses energy', { v: 'do', on: !rest })}${btn('kind', 'Gives energy', { v: 'rest', on: rest })}</div>`
+      + (!f.id && S.later.length ? `<div class="stack"><h2>Waiting from another day</h2><div class="two">${S.later.map((l) => btn('waiting', esc(l.name), { v: l.id, on: f.later === l.id })).join('')}</div></div>` : '')
+      + (!f.id && saved.length ? `<div class="stack"><h2>Used before</h2><div class="two">${saved.map((t) => btn('saved', esc(t.name), { v: L.tplKey(t.name), on: L.tplKey(f.name) === L.tplKey(t.name) })).join('')}</div></div>` : '')
+      + `<label class="f">What is it?<input id="name" data-in="name" list="names" maxlength="80" autocomplete="off" value="${esc(f.name)}"></label><datalist id="names">${all.map((t) => `<option value="${esc(t.name)}"></option>`).join('')}</datalist>
+      <div class="two"><label class="f">From<input id="start" type="time" data-in="start" value="${f.start}"></label><label class="f">Until<input id="end" type="time" data-in="end" value="${f.end}"></label></div>
+      <div class="bar"><div><h2>${rest ? 'Points it gives back' : 'The task itself'}</h2><p class="soft">${known ? `You usually give this ${known.base}.` : rest ? '2 is a fair first guess.' : '1 is easy, 10 is a whole evening gone.'}</p></div>
+      <div class="step">${btn('base', '−', { v: -1, aria: 'One point less' })}<b>${f.base}</b>${btn('base', '+', { v: 1, aria: 'One point more' })}</div></div>`
+      + (rest ? '' : `<div class="stack"><div><h2>What else comes with it?</h2><p class="soft">Each one adds a point.</p></div><div class="two">${L.EXTRAS.map((x) => btn('extra', x, { v: x, on: f.extras.includes(x), cls: 'extra' })).join('')}</div></div>`)
+      + `<div class="end">${f.err ? `<p class="err" role="alert">${f.err}</p>` : ''}${btn('save', f.id ? 'Save' : rest ? `Add, gives ${f.base} back` : `Add for ${total} point${total === 1 ? '' : 's'}`, { cls: 'main' })}
+      ${f.id ? `<div class="two">${btn('later', 'Move to another day', { v: f.id })}${btn('remove', 'Remove', { v: f.id })}</div>` : ''}</div>`;
+  },
+
+  quick() {
+    return head('What do you need?', back) + `<div class="stack">${btn('break', 'A break now, 30 minutes', { cls: 'main' })}</div>
+      <div class="stack"><div><h2>Log something that came up</h2><p class="soft">How much did it take out of you?</p></div>
+      ${[['A little', 2], ['A fair bit', 4], ['A lot', 6]].map((o) => btn('log', `${o[0]}, ${o[1]} points`, { v: o[1] })).join('')}
+      <p class="soft">It goes in as the last half hour. You can name it later by tapping it.</p></div>`;
+  },
+
+  rest() {
+    const r = restNow();
+    if (!r) return views.today();
+    const used = -S.days[today()].items.filter((i) => i.kind === 'do' && L.toMin(i.end) <= nowMin()).reduce((n, i) => n + L.change(i), 0);
+    if (r.status === 'resting') return `<p>Until ${r.end}</p><h1 tabindex="-1" class="big">${esc(r.name)}</h1>
+      <p>${nowMin() >= L.toMin(r.end) ? 'The planned time is up. Take longer if you can.' : "Nothing else needs you until then."}</p><div class="end">${btn('rested', 'Finish resting', { cls: 'main' })}</div>`;
+    return `<p>${r.start} to ${r.end}</p><h1 tabindex="-1" class="big">Time to rest: ${esc(r.name)}</h1>
+      ${used ? `<p>You may not feel tired yet. You've used ${used} points today.</p>` : ''}
+      <div class="stack"><h2>Check these before you go</h2>${['Had a drink', 'Had something to eat', 'Been to the loo', 'Unclenched jaw and shoulders'].map((c, i) => btn('tick', `<span>${c}</span><span>${checks.includes(i) ? 'Done' : ''}</span>`, { v: i, on: checks.includes(i), cls: 'tick' })).join('')}</div>
+      <div class="end">${btn('resting', 'Start resting', { v: r.id, cls: 'main' })}${btn('snooze', 'Remind me in 10 minutes', { v: r.id })}${btn('skip', "I can't rest this time", { v: r.id, cls: 'link' })}</div>`;
+  },
+
+  review() {
+    const d = day(today()), list = L.sorted(d.items.filter((i) => i.kind === 'do'));
+    const lessons = [...new Set(list.map((i) => L.tplKey(i.name)))].map((k) => [k, S.templates[k]]).filter(([, t]) => t && L.lesson(t));
+    return head('What did today cost?', back) + `<p class="soft">${list.length ? "Leave anything you're not sure about." : 'Nothing to score today.'}</p>`
+      + `<div>${list.map((i) => `<div class="q" role="group" aria-label="${esc(i.name)}"><div class="bar"><h2>${esc(i.name)}</h2><span class="soft">planned ${i.base + i.extras.length}</span></div><div class="three">${[['Less', -1], ['As planned', 0], ['More', 1]].map((o) => btn('felt', o[0], { v: i.id + ':' + o[1], on: i.felt === o[1] })).join('')}</div></div>`).join('')}</div>`
+      + lessons.map(([k, t]) => { const l = L.lesson(t); return `<div class="note"><p>${esc(t.name)} has cost ${l.felt > 0 ? 'more' : 'less'} than planned three times running. Change it from ${t.base} to ${l.to}?</p><div class="row">${btn('learn', `Use ${l.to}`, { v: k })}${btn('unlearn', `Keep ${t.base}`, { v: k })}</div></div>`; }).join('')
+      + `<div class="stack"><h2>Any of these today?</h2><div class="two">${L.SIGNS.map((s) => btn('sign', s, { v: s, on: d.signs.includes(s), cls: 'extra' })).join('')}</div></div>
+      <div class="end">${btn('finish', 'Finish the day', { cls: 'main' })}</div>`;
+  },
+
+  week() {
+    const w = L.week(S, today()), top = Math.max(...w.days.map((d) => Math.max(d.used, d.budget)));
+    const words = ['', '', 'Two', 'Three', 'Four', 'Five', 'Six', 'Seven'], pc = (n) => (n / top * 100).toFixed(1) + '%';
+    const forToday = w.limitDay === today();
+    const known = w.days.filter((d) => d.known).length, aim = S.days[w.limitDay], plan = aim?.items.length ? L.spent(aim) : null;
+    const signs = {};
+    for (const d of w.days) { const x = S.days[d.key]; if (!x) continue;
+      for (const s of new Set([...x.signs, ...(x.check?.noise === 2 ? [L.SIGNS[0]] : []), ...(x.check?.sleep === 0 ? ['Slept badly'] : [])])) (signs[s] = signs[s] || []).push(dayName(d.key, 'short')); }
+    return head(w.streak >= 2 ? `${words[w.streak]} full days ${forToday ? 'just gone' : 'in a row'}` : known ? 'Your last seven days' : 'Nothing recorded yet', back)
+      + `<p class="soft">${w.streak >= 2 ? 'Tiredness from these may not have reached you yet.' : known >= 3 ? 'No run of full days at the moment.' : 'This gets useful after a few days.'}</p>
+      <div>${w.days.map((d) => { const over = d.used - d.budget; return `<div class="day"><span>${dayName(d.key, 'short')}</span><div class="track">${d.known ? `<i style="width:${pc(d.budget)};border:2px solid var(--river)"></i><i style="width:${pc(Math.min(d.used, d.budget))};background:var(--river)"></i>${over > 0 ? `<i style="left:${pc(d.budget)};width:${pc(over)};background:var(--over)"></i>` : ''}` : ''}</div><span>${d.known ? over > 0 ? `<b>${over} over</b>` : -over + ' left' : 'no plan'}</span></div>`; }).join('')}</div>
+      <p class="soft">Filled is used, outline is what you had, orange is over.</p>`
+      + (Object.keys(signs).length ? `<div class="stack"><h2>Signs you ticked</h2>${Object.entries(signs).map(([s, k]) => `<p>${s}: ${k.join(', ')}</p>`).join('')}</div>` : '')
+      + `<div class="end">${w.limit ? `<div class="note cool"><p><b>Keep ${forToday ? 'today' : 'tomorrow'} to ${w.limit} points or fewer.</b>${plan === null ? '' : ` You have ${plan} planned.`}</p>${forToday ? btn('go', 'Make today quieter', { v: 'quiet', cls: 'main' }) : btn('tomorrow', 'Make tomorrow quieter', { v: 'quiet', cls: 'main' })}</div>` : btn('tomorrow', 'Plan tomorrow', { v: 'today', cls: 'main' })}</div>`;
+  },
+
+  quiet() {
+    const list = movable();
+    if (!keep) keep = [];
+    return head(`Quiet ${cur === today() ? 'day' : dayName(cur)}`, back) + `<p>Keep only what has to happen. No points to work out.</p>
+      <div class="stack">${list.map((i) => btn('keep', `<span>${esc(i.name)}</span><span>${keep.includes(i.id) ? 'Keep' : 'Move'}</span>`, { v: i.id, on: keep.includes(i.id), cls: 'keep' })).join('')}</div>
+      <p>${list.length ? "Everything else becomes rest. Moved things wait in a list until you're ready." : 'Nothing is planned, so there is nothing to move.'}</p>
+      <div class="end">${btn('hush', !list.length ? 'Start a quiet day' : keep.length === list.length ? 'Keep everything' : keep.length ? `Keep ${keep.length}, move the rest` : 'Move everything', { cls: 'main' })}</div>`;
+  },
+
+  settings() {
+    return head('Settings', back) + `<div class="bar"><div><h2>Points in a usual day</h2><p class="soft">Lower this if days keep running over.</p></div><div class="step">${btn('usual', '−', { v: -1, aria: 'One point less' })}<b>${S.usual}</b>${btn('usual', '+', { v: 1, aria: 'One point more' })}</div></div>
+      <div class="stack"><h2>Your data</h2><p class="soft">Everything stays in this browser on this device. Clearing browser data deletes it, so save a backup now and then.</p>
+      ${btn('export', 'Save a backup')}<label class="file">Restore a backup<input type="file" accept="application/json,.json" data-file></label></div>
+      <div class="stack"><h2>Rest reminders</h2><p class="soft">These appear while the app is open. It can't alert you when it's closed.</p></div>
+      <div class="end">${wipe ? `<p class="err">This deletes every day and every saved activity. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
+  },
+};
+
+const movable = () => L.sorted(day().items.filter((i) => i.kind === 'do' && L.toMin(i.end) > clock()));
+
+function river(rows, budget, tip, now) {
+  const H = 70, list = rows.map((r) => ({ ...r }));
+  if (tip?.type === 'gap') {
+    const at = list.findIndex((r) => r.it.id === tip.after) + 1, e = list[at - 1].after;
+    list.splice(at, 0, { it: { name: usualRest().name, start: tip.start, end: tip.end, base: usualRest().base }, before: e, after: e, ask: true });
+  }
+  const half = (v) => v <= 0 ? 0 : 5 + Math.min(20, v) * 1.45, n = list.length;
+  const wide = [budget, ...list.map((r) => r.after)].map(half);
+  let p = `M${36 + wide[0]} 0`, dry = '';
+  for (let i = 0; i < n; i++) { const y = i * H, a = 36 + wide[i], b = 36 + wide[i + 1]; p += `C${a} ${y + 20} ${b} ${y + 14} ${b} ${y + 35}V${y + H}`; if (!wide[i + 1]) dry += `M36 ${y + 28}V${y + H}`; }
+  p += `H${36 - wide[n]}`;
+  for (let i = n - 1; i >= 0; i--) { const y = i * H, a = 36 - wide[i], b = 36 - wide[i + 1]; p += `V${y + 35}C${b} ${y + 14} ${a} ${y + 20} ${a} ${y}`; }
+  let mark = '';
+  if (now >= 0 && now < 1440) {
+    let y = n * H;
+    for (let i = 0; i < n; i++) { const s = L.toMin(list[i].it.start), f = L.toMin(list[i].it.end); if (now < s) { y = i * H; break; } if (now < f) { y = (i + (now - s) / (f - s)) * H; break; } }
+    y = Math.max(2, Math.min(n * H - 2, y));
+    mark = `<path class="now" d="M0 ${y}H14M58 ${y}H72"/>`;
+  }
+  return `<div class="river"><svg aria-hidden="true" width="72" height="${n * H}"><path d="${p}Z"/><path class="dry" d="${dry || 'M0 0'}"/>${mark}</svg>${list.map((r) => {
+    const i = r.it, rest = i.kind === 'rest', on = !r.ask && now >= L.toMin(i.start) && now < L.toMin(i.end), c = r.ask ? 0 : L.change(i);
+    const num = `<b class="${r.after <= 1 ? 'low' : ''}" aria-hidden="true"><span>${minus(r.after)}</span></b>`;
+    if (r.ask) return `<div class="r">${num}<div class="card ask"><div><strong>${esc(i.name)}</strong><small>Rest at ${i.start}?</small></div>${btn('addrest', `Add +${i.base}`, { v: [tip.start, tip.end].join() })}${btn('nothanks', 'No', { v: tip.after, cls: 'no', aria: 'No rest here' })}</div></div>`;
+    const status = i.status === 'skipped' ? 'Skipped' : on ? `Now, until ${i.end}` : `${i.start} to ${i.end}`;
+    return `<div class="r">${num}<button type="button" class="card${rest ? ' rest' : ''}${on ? ' on' : ''}" data-act="edit" data-v="${esc(i.id)}" aria-label="${esc(`${i.name}, ${status}, ${rest ? 'gives ' + c : 'costs ' + -c}, leaves ${r.after}. Change`)}"><div><strong>${esc(i.name)}</strong><small>${status}</small></div><em>${c > 0 ? '+' + c : minus(c)}</em></button></div>`;
+  }).join('')}</div>`;
+}
+
+const usualRest = () => Object.values(S.templates).filter((t) => t.kind === 'rest').sort((a, b) => b.uses - a.uses)[0] || { name: 'Quiet rest', kind: 'rest', base: 2, extras: [] };
+
+function remember(it) {
+  const k = L.tplKey(it.name), old = S.templates[k];
+  S.templates[k] = { name: it.name, kind: it.kind, base: it.base, extras: [...it.extras], uses: (old?.uses || 0) + 1, history: old && old.base === it.base ? old.history : [] };
+}
+function newForm() {
+  const ends = day().items.map((i) => L.toMin(i.end)), c = clock();
+  const start = Math.min(1380, Math.max(ends.length ? Math.max(...ends) : 540, c > 0 ? Math.ceil(c / 15) * 15 : 0));
+  return { name: '', kind: 'do', base: 3, extras: [], start: L.toTime(start), end: L.toTime(start + 60) };
+}
+const use = (t) => { form = { ...form, name: t.name, kind: t.kind, base: t.base, extras: [...t.extras] }; };
+const find = (id, k = cur) => day(k).items.find((i) => i.id === id);
+function sendLater(it) {
+  S.later.push({ id: uid(), name: it.name, kind: it.kind, base: it.base, extras: [...it.extras] });
+  day().items = day().items.filter((i) => i !== it);
+}
+
+const acts = {
+  go: (v) => { if (view === 'week' && v === 'quiet') cur = today(); keep = null; picks = null; wipe = false; go(v); },
+  day: (v) => { cur = v; go('today'); },
+  tomorrow: (v) => { cur = L.shift(today(), 1); keep = null; go(v); },
+  pick: (v) => { const [q, i] = v.split(':'); picks = { ...picks, [q]: +i }; render(); },
+  checked: (v) => { cur = today(); day().check = picks; if (v !== 'quiet') day().quiet = false; picks = null; keep = null; save(); go(v || 'today'); },
+  new: () => { form = newForm(); go('form'); },
+  edit: (v) => { const i = find(v); if (i) { form = { ...i, extras: [...i.extras] }; go('form'); } },
+  kind: (v) => { if (form.kind !== v) form = { ...form, kind: v, base: v === 'rest' ? 2 : 3, extras: [] }; render(); },
+  base: (v) => { form.base = Math.max(1, Math.min(10, form.base + +v)); render(); },
+  extra: (v) => { form.extras = form.extras.includes(v) ? form.extras.filter((x) => x !== v) : [...form.extras, v]; render(); },
+  saved: (v) => { use(S.templates[v]); form.later = undefined; render(); },
+  waiting: (v) => { use(S.later.find((l) => l.id === v)); form.later = v; render(); },
+  save: () => {
+    const f = form, name = f.name.trim();
+    f.err = !name ? 'Give it a name first.' : !f.start || !f.end ? 'Add both times.' : f.end <= f.start ? 'The end needs to be after the start, on the same day.' : '';
+    if (f.err) return render();
+    const { later, err, ...rest } = f, it = { ...rest, name, id: f.id || uid() };
+    const old = f.id && find(f.id);
+    if (old && (old.start !== it.start || old.end !== it.end)) delete it.status;
+    day().items = [...day().items.filter((i) => i.id !== it.id), it];
+    if (later) S.later = S.later.filter((l) => l.id !== later);
+    remember(it); save(); go('today');
+  },
+  remove: (v) => { day().items = day().items.filter((i) => i.id !== v); save(); say('Removed'); go('today'); },
+  later: (v) => { const i = find(v); if (i) { sendLater(i); save(); say(`${i.name} is waiting under Add activity`); } go('today'); },
+  addrest: (v) => { const [start, end] = v.split(','), t = usualRest(); const it = { id: uid(), name: t.name, kind: 'rest', base: t.base, extras: [], start, end }; day().items.push(it); remember(it); save(); render(); },
+  nothanks: (v) => { day().dismissed.push(v); save(); render(); },
+  copy: (v) => { day().items = S.days[v].items.map(({ felt, status, ...i }) => ({ ...i, extras: [...i.extras], base: S.templates[L.tplKey(i.name)]?.base || i.base, id: uid() })); save(); render(); },
+  log: (v) => { cur = today(); const e = Math.max(1, nowMin()); day().items.push({ id: uid(), name: 'Something unplanned', kind: 'do', base: +v, extras: [], start: L.toTime(Math.max(0, e - 30)), end: L.toTime(e) }); save(); say('Logged'); go('today'); },
+  break: () => { cur = today(); const s = Math.min(1438, nowMin()), t = usualRest(); day().items.push({ id: uid(), name: t.name, kind: 'rest', base: t.base, extras: [], start: L.toTime(s), end: L.toTime(s + 30), status: 'resting' }); save(); go('rest'); },
+  tick: (v) => { checks = checks.includes(+v) ? checks.filter((c) => c !== +v) : [...checks, +v]; render(); },
+  resting: (v) => { const i = find(v, today()); if (i) i.status = 'resting'; checks = []; save(); render(); },
+  rested: () => { const r = restNow(); if (r) r.status = 'done'; save(); cur = today(); go('today'); },
+  snooze: (v) => { snooze[v] = nowMin() + 10; go('today'); },
+  skip: (v) => { const i = find(v, today()); if (i) i.status = 'skipped'; save(); say('Taken off today’s points'); go('today'); },
+  felt: (v) => {
+    const [id, f] = v.split(':'), i = find(id, today()), t = S.templates[L.tplKey(i.name)];
+    if (i.felt === +f) delete i.felt; else i.felt = +f;
+    if (t) { t.history = t.history.filter((h) => h.id !== id); if (i.felt !== undefined) t.history.push({ id, felt: i.felt }); }
+    save(); render();
+  },
+  learn: (v) => { const t = S.templates[v]; t.base = L.lesson(t).to; t.history = []; save(); say(`${t.name} now starts at ${t.base}`); render(); },
+  unlearn: (v) => { S.templates[v].history = []; save(); render(); },
+  sign: (v) => { const d = day(today()); d.signs = d.signs.includes(v) ? d.signs.filter((s) => s !== v) : [...d.signs, v]; save(); render(); },
+  finish: () => { day(today()).reviewed = true; save(); go('week'); },
+  keep: (v) => { keep = keep.includes(v) ? keep.filter((k) => k !== v) : [...keep, v]; render(); },
+  hush: () => { for (const i of movable()) if (!keep.includes(i.id)) sendLater(i); day().quiet = true; keep = null; save(); go('today'); },
+  loud: () => { day().quiet = false; save(); render(); },
+  usual: (v) => { S.usual = Math.max(5, Math.min(60, S.usual + +v)); save(); render(); },
+  export: () => { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify(S)], { type: 'application/json' })); a.download = `energy-planner-${today()}.json`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 5000); },
+  askwipe: () => { wipe = true; render(); },
+  unwipe: () => { wipe = false; render(); },
+  wipe: () => { S = L.newState(); wipe = false; cur = today(); save(); say('Everything deleted'); go('checkin'); },
+};
+
+function render() {
+  let v = location.hash.slice(1);
+  if (!views[v]) v = 'today';
+  if (v === 'form' && !form) v = 'today';
+  if (v === 'rest' && !restNow()) v = 'today';
+  if (v === 'today' && cur === today()) { if (restNow()) v = 'rest'; else if (!S.days[cur]?.check) v = 'checkin'; }
+  const moved = v !== view, el = document.activeElement, focus = !moved && el && (el.id ? '#' + el.id : el.dataset?.act ? `[data-act="${el.dataset.act}"][data-v="${CSS.escape(el.dataset.v)}"]` : null);
+  view = v;
+  document.body.classList.toggle('calm', v === 'rest');
+  app.innerHTML = (broken ? `<div class="note" role="alert"><p>This browser won't let the app save. Your changes will be lost when you close it.</p></div>` : '') + views[v]();
+  if (moved) { scrollTo(0, 0); app.querySelector('h1')?.focus({ preventScroll: true }); }
+  else if (focus) app.querySelector(focus)?.focus({ preventScroll: true });
+}
+
+app.addEventListener('click', (e) => { const b = e.target.closest('[data-act]'); if (b) acts[b.dataset.act](b.dataset.v); });
+app.addEventListener('input', (e) => { const k = e.target.dataset.in; if (k) form[k] = e.target.value; });
+app.addEventListener('change', async (e) => {
+  if (e.target.dataset.in === 'name' && !form.id) { const t = S.templates[L.tplKey(form.name)]; if (t) { use(t); setTimeout(render); } }
+  if ('file' in e.target.dataset && e.target.files[0]) {
+    try {
+      const next = L.sanitize(JSON.parse(await e.target.files[0].text())), n = Object.keys(next.days).length;
+      if (confirm(`Replace everything here with this backup of ${n} day${n === 1 ? '' : 's'}?`)) { S = next; save(); say('Backup restored'); }
+    } catch { say("That file isn't an energy planner backup"); }
+    render();
+  }
+});
+addEventListener('hashchange', render);
+addEventListener('storage', (e) => { if (e.key === STORE) { S = load(); if (view !== 'form') render(); } });
+// Refresh the clock on the calm screens only, so nothing changes under your fingers.
+function beat() {
+  if (document.hidden) return;
+  if (today() !== seen) { seen = cur = today(); picks = null; keep = null; go('today'); }
+  else if (view === 'today' || (view === 'rest' && restNow()?.status === 'resting')) render();
+}
+setInterval(beat, 20000);
+document.addEventListener('visibilitychange', beat);
+navigator.storage?.persist?.().catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+render();

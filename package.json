@@ -1,0 +1,1 @@
+{"type":"module","private":true,"name":"energy-planner","scripts":{"test":"node --test","start":"python3 -m http.server 4173 -d app"}}
