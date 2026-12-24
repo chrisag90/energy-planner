@@ -1,10 +1,11 @@
-# Needs a .env file with PUBLIC_URL, and a data folder owned by user 1000.
+# Needs a .env file with PUBLIC_URL, and a data folder owned by PLANNER_UID (1000 unless set).
 services:
   planner:
     build: .
     image: energy-planner:local
     restart: unless-stopped
     init: true
+    user: "${PLANNER_UID:-1000}:${PLANNER_UID:-1000}"
     read_only: true
     tmpfs: [/tmp]
     cap_drop: [ALL]

@@ -30,7 +30,7 @@ The connector address is `PUBLIC_URL` followed by `/mcp`. Changing the password 
 - `server/auth.js`: the password, sessions and Claude's sign-in.
 
 ## Running it with Docker
-Put `PUBLIC_URL=https://your.address` in `.env`, make a `data` folder owned by user 1000, then:
+Put `PUBLIC_URL=https://your.address` in `.env`, make a `data` folder owned by user 1000 (or set `PLANNER_UID` to a user nothing else uses), then:
 
 - `docker compose up -d --build` starts or updates it on `127.0.0.1:8092`. Put an HTTPS proxy in front that sets `X-Forwarded-For`.
 - `docker compose exec planner node server/set-password.js` sets the password.
