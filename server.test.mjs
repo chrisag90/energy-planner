@@ -74,10 +74,35 @@ test('sign in, and other sites cannot use the session', async () => {
   assert.equal((await post('/api/sync', { changes: { usual: 5 } }, { origin: 'https://evil.example' })).status, 403);
   assert.equal(db.prepare('SELECT COUNT(*) n FROM session WHERE hash = ?').get(cookie.split('=')[1]).n, 0);
 });
-test('only Claude or a local program can register', async () => {
+test('only Claude, Gemini or a local program can register', async () => {
   for (const u of ['https://evil.example/cb', 'https://claude.ai.evil.example/api/mcp/auth_callback', 'http://localhost.evil.example/cb', 'http://localhost@evil.example/cb', 'javascript:alert(1)'])
     assert.equal((await register({ redirect_uris: [u] })).status, 400, u);
   assert.equal((await register({ redirect_uris: ['https://claude.ai/api/mcp/auth_callback'], token_endpoint_auth_method: 'client_secret_post' })).status, 201);
+});
+const G = ['', '-sandbox', '-test'].flatMap((h) => ['r', 'a'].map((p) => `https://oauth-redirect${h}.googleusercontent.com/${p}/user_bound_custom-mcp-52daa21e`));
+test('Gemini can connect, and other Google services cannot', async () => {
+  const o = 'https://oauth-redirect.googleusercontent.com';
+  for (const u of [o + '/r/some-project', o + '/r/user_bound_custom-mcp-1/../x', o + '/r/user_bound_custom-mcp-1%2e', o + '.evil.example/r/user_bound_custom-mcp-1', 'https://x.googleusercontent.com/r/user_bound_custom-mcp-1', o.replace('https', 'http') + '/r/user_bound_custom-mcp-1'])
+    assert.equal((await register({ redirect_uris: [...G.slice(1), u] })).status, 400, u);
+  const { status, body: { client_id, client_secret } } = await register({ redirect_uris: G, token_endpoint_auth_method: 'client_secret_basic', client_name: undefined, scope: 'offline_access' });
+  assert.equal(status, 201);
+  const p = await openPage(client_id, { redirect_uri: G[0] }); assert.match(p.html, /Google Gemini/);
+  const ok = await form('/oauth/approve', { id: p.id, password: PASSWORD }), html = await ok.text();
+  assert.equal(ok.status, 200); assert.ok(!ok.headers.get('content-security-policy').includes('form-action'));
+  const to = new URL(html.match(/url=([^"]+)"/)[1].replace(/&#(\d+);/g, (_, n) => String.fromCharCode(n)));
+  assert.equal(to.origin + to.pathname, G[0]); assert.equal(to.searchParams.get('state'), 's1');
+  const basic = (key) => ({ authorization: 'Basic ' + Buffer.from(`${client_id}:${key}`).toString('base64') });
+  const grant = { grant_type: 'authorization_code', code: to.searchParams.get('code'), code_verifier: p.verifier, redirect_uri: G[0] };
+  assert.equal((await form('/token', grant, basic('wrong'))).status, 400);
+  assert.equal((await form('/token', grant, { authorization: 'Basic JQ==' })).status, 400);
+  const t = await (await form('/token', grant, basic(client_secret))).json();
+  for (let i = 0; i < 2; i++) {
+    const r = await (await form('/token', { grant_type: 'refresh_token', refresh_token: t.refresh_token }, basic(client_secret))).json();
+    assert.equal(r.refresh_token, t.refresh_token);
+    const { c } = await agent(r.access_token); assert.equal((await c.listTools()).tools.length, 8); await c.close();
+  }
+  assert.equal((await form('/revoke', { token: t.refresh_token }, basic(client_secret))).status, 200);
+  assert.equal((await form('/token', { grant_type: 'refresh_token', refresh_token: t.refresh_token }, basic(client_secret))).status, 400);
 });
 test('connecting needs the password, and each code works once', async () => {
   const { body: { client_id } } = await register({ client_name: '<script>x</script>' }), p = await openPage(client_id);

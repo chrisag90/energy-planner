@@ -44,6 +44,18 @@ export function createApp({ db, publicUrl, zone = 'Europe/London', proxies = 'lo
   app.use('/api', api, (req, res) => res.sendStatus(404));
 
   app.post('/oauth/approve', ours, tries, express.urlencoded({ extended: false, limit: '4kb' }), auth.approve);
+  // Gemini sends its client details in a header, which the library below doesn't read.
+  app.use(['/token', '/revoke'], express.urlencoded({ extended: false, limit: '20kb', inflate: false }), (req, res, next) => {
+    const basic = /^Basic ([\w+/=-]+)$/i.exec(req.get('authorization') || '');
+    if (!basic) return next();
+    const text = Buffer.from(basic[1], 'base64').toString(), at = text.indexOf(':');
+    try {
+      const [id, key] = [text.slice(0, at), text.slice(at + 1)].map((v) => decodeURIComponent(v.replace(/\+/g, ' ')));
+      if (at < 1) throw 0;
+      req.body = { ...req.body, client_id: id, ...(key && { client_secret: key }) };
+      next();
+    } catch { res.status(400).json({ error: 'invalid_client' }); }
+  });
   app.use(mcpAuthRouter({ provider: auth.provider, issuerUrl: base, resourceServerUrl: resource, scopesSupported: [SCOPE], resourceName: 'Energy planner', clientRegistrationOptions: { clientSecretExpirySeconds: 0 } }));
   const bearer = requireBearerAuth({ verifier: auth.provider, requiredScopes: [SCOPE], resourceMetadataUrl: getOAuthProtectedResourceMetadataUrl(resource), expectedResource: resource });
   app.post('/mcp', bearer, express.json({ limit: '200kb' }), async (req, res) => {

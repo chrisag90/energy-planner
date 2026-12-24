@@ -194,7 +194,7 @@ const views = {
     return head('Settings', back) + `<div class="bar"><div><h2>Points in a usual day</h2><p class="soft">Lower this if days keep running over.</p></div><div class="step">${btn('usual', '−', { v: -1, aria: 'One point less' })}<b>${S.usual}</b>${btn('usual', '+', { v: 1, aria: 'One point more' })}</div></div>
       <div class="stack"><h2>Your data</h2><p class="soft">${server ? (!signedIn ? 'Signed out. Changes are staying on this device.' : trouble || 'Saved on your server, with a copy on this device.') : 'Everything stays in this browser on this device. Clearing browser data deletes it, so save a backup now and then.'}</p>
       ${btn('export', 'Save a backup')}<label class="file">Restore a backup<input type="file" accept="application/json,.json" data-file></label>${server && signedIn ? btn('signout', 'Sign out on this device') : ''}</div>
-      ${server && signedIn ? `<div class="stack"><h2>Claude</h2><p class="soft">${agents ? 'Connected. It can read and change your plan.' : 'Not connected.'}</p>${agents ? btn('unlink', 'Disconnect Claude') : ''}</div>` : ''}
+      ${server && signedIn ? `<div class="stack"><h2>AI assistants</h2><p class="soft">${agents ? 'Connected. Claude or Gemini can read and change your plan.' : 'Not connected.'}</p>${agents ? btn('unlink', 'Disconnect assistants') : ''}</div>` : ''}
       <div class="stack"><h2>Rest reminders</h2><p class="soft">These appear while the app is open. It can't alert you when it's closed.</p></div>
       <div class="end">${wipe ? `<p class="err">This deletes every day and every saved activity. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
   },
@@ -294,7 +294,7 @@ const acts = {
     try { if (!(await post('logout')).ok) throw 0; } catch { say("Couldn't sign out. Try again when you're online"); return; }
     signedIn = false; sync = {}; S = L.newState(); try { localStorage.removeItem(STORE); } catch {} go('signin'); render();
   },
-  unlink: async () => { try { if (!(await post('unlink')).ok) throw 0; agents = 0; say('Claude is disconnected'); } catch { say("Couldn't disconnect. Try again when you're online"); } render(); },
+  unlink: async () => { try { if (!(await post('unlink')).ok) throw 0; agents = 0; say('Assistants are disconnected'); } catch { say("Couldn't disconnect. Try again when you're online"); } render(); },
   askwipe: () => { wipe = true; render(); },
   unwipe: () => { wipe = false; render(); },
   wipe: () => { S = L.newState(); if (sync.base) sync.wipe = true; wipe = false; cur = today(); save(); say('Everything deleted'); go('checkin'); },

@@ -1,5 +1,5 @@
 // Network first, so updates arrive; the saved copy covers being offline.
-const CACHE = 'energy-planner-2';
+const CACHE = 'energy-planner-3';
 // Only these are ever saved. The plan itself and sign-in pages are never cached here.
 const FILES = ['./', 'style.css', 'app.js', 'logic.js', 'sync.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png'];
 const KNOWN = new Set(FILES.map((f) => new URL(f, location.href).href));
