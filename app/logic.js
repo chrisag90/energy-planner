@@ -115,6 +115,11 @@ export function putItem(state, key, it) {
   day.items = [...day.items.filter((i) => i.id !== it.id), it];
   remember(state, it);
 }
+// Moves a rest 10 minutes on. It keeps its end time unless that would leave under 10 minutes.
+export function snoozeRest(it, now) {
+  const start = Math.min(1429, now + 10);
+  it.end = toTime(Math.max(toMin(it.end), start + 10)); it.start = toTime(start);
+}
 export function sendLater(state, key, it, id) {
   state.later.push({ id, name: it.name, kind: it.kind, base: it.base, extras: [...it.extras] });
   state.days[key].items = state.days[key].items.filter((i) => i !== it);

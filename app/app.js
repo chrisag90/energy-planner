@@ -12,8 +12,8 @@ const minus = (n) => n < 0 ? '−' + -n : String(n);
 
 // `sync` is what the server last confirmed. It is stored with the plan so the two can never drift apart.
 let sync = {}, S = load(), broken = false;
-let server = false, signedIn = false, busy = false, again = false, trouble = '', agents = 0;
-let seen = today(), cur = seen, view = '', form = null, checks = [], keep = null, snooze = {}, picks = null, wipe = false, sayTimer;
+let server = false, signedIn = false, busy = false, again = false, trouble = '', agents = 0, pushKey = '', alerts = 'none';
+let seen = today(), cur = seen, view = '', form = null, checks = [], keep = null, picks = null, wipe = false, sayTimer;
 
 function load() {
   let raw = null;
@@ -58,13 +58,34 @@ async function connect() {
   try {
     const res = await fetch('api/me', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
     const me = res.ok && res.headers.get('content-type')?.includes('json') ? await res.json() : null;
-    if (me?.planner) { server = true; signedIn = me.signedIn; agents = me.agents || 0; }
+    if (me?.planner) { server = true; signedIn = me.signedIn; agents = me.agents || 0; pushKey = me.pushKey || ''; }
   } catch { if (sync.base) { server = signedIn = true; } }
+  await checkAlerts().catch(() => {});
+}
+
+// Rest reminders that arrive with the app closed. Each device is turned on separately.
+const zone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+const subscription = async () => (await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+async function checkAlerts() {
+  if (!('serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window)) {
+    const apple = /iPhone|iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    alerts = apple && !navigator.standalone ? 'home' : 'none'; return;
+  }
+  if (Notification.permission === 'denied') { alerts = 'blocked'; return; }
+  const sub = Notification.permission === 'granted' && signedIn && await subscription();
+  alerts = 'off';
+  if (!sub) return;
+  // Tell the server again each time, in case the time zone or this sign-in has changed.
+  try { alerts = (await post('push', { subscription: sub, zone: zone() })).ok ? 'on' : 'off'; } catch { alerts = 'on'; }
+}
+async function stopAlerts() {
+  const sub = await subscription(); if (!sub) return;
+  await post('push/off', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe();
 }
 const day = (k = cur) => S.days[k] || (S.days[k] = L.newDay());
 const clock = () => cur === today() ? nowMin() : cur > today() ? -1 : 1440;
 const restNow = () => (S.days[today()]?.items || []).find((i) => i.kind === 'rest' && i.status === 'resting')
-  || (S.days[today()]?.items || []).find((i) => i.kind === 'rest' && !i.status && nowMin() >= L.toMin(i.start) && nowMin() < L.toMin(i.end) && !(snooze[i.id] > nowMin()));
+  || (S.days[today()]?.items || []).find((i) => i.kind === 'rest' && !i.status && nowMin() >= L.toMin(i.start) && nowMin() < L.toMin(i.end));
 
 function say(text) { sayBox.textContent = text; clearTimeout(sayTimer); sayTimer = setTimeout(() => { sayBox.textContent = ''; }, 3500); }
 function go(v) { if (location.hash === '#' + v) render(); else location.hash = v; }
@@ -195,10 +216,19 @@ const views = {
       <div class="stack"><h2>Your data</h2><p class="soft">${server ? (!signedIn ? 'Signed out. Changes are staying on this device.' : trouble || 'Saved on your server, with a copy on this device.') : 'Everything stays in this browser on this device. Clearing browser data deletes it, so save a backup now and then.'}</p>
       ${btn('export', 'Save a backup')}<label class="file">Restore a backup<input type="file" accept="application/json,.json" data-file></label>${server && signedIn ? btn('signout', 'Sign out on this device') : ''}</div>
       ${server && signedIn ? `<div class="stack"><h2>AI assistants</h2><p class="soft">${agents ? 'Connected. Claude or Gemini can read and change your plan.' : 'Not connected.'}</p>${agents ? btn('unlink', 'Disconnect assistants') : ''}</div>` : ''}
-      <div class="stack"><h2>Rest reminders</h2><p class="soft">These appear while the app is open. It can't alert you when it's closed.</p></div>
+      <div class="stack"><h2>Rest reminders</h2>${alertsBox()}</div>
       <div class="end">${wipe ? `<p class="err">This deletes every day and every saved activity. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
   },
 };
+
+function alertsBox() {
+  if (!server || !signedIn) return `<p class="soft">These appear while the app is open. ${server ? 'Sign in to get them when it\'s closed.' : "It can't alert you when it's closed."}</p>`;
+  if (alerts === 'on') return `<p class="soft">On for this device. You'll get a notification when a planned rest starts, even with the app closed.</p><div class="two">${btn('alerttest', 'Send a test')}${btn('alertsoff', 'Turn off')}</div>`;
+  if (alerts === 'blocked') return `<p class="soft">Notifications are blocked. Allow them for Energy planner in this device's settings, then open the app again.</p>`;
+  if (alerts === 'home') return `<p class="soft">On an iPhone or iPad these only work from the home screen. Tap Share, then Add to Home Screen, and open the app from its icon.</p>`;
+  if (alerts === 'none') return `<p class="soft">These appear while the app is open. This browser can't show them when it's closed.</p>`;
+  return `<p class="soft">Get a notification when a planned rest starts, even with the app closed.</p>${btn('alertson', 'Turn on for this device', { cls: 'main' })}`;
+}
 
 const movable = () => L.sorted(day().items.filter((i) => i.kind === 'do' && L.toMin(i.end) > clock()));
 
@@ -273,7 +303,7 @@ const acts = {
   tick: (v) => { checks = checks.includes(+v) ? checks.filter((c) => c !== +v) : [...checks, +v]; render(); },
   resting: (v) => { const i = find(v, today()); if (i) i.status = 'resting'; checks = []; save(); render(); },
   rested: () => { const r = restNow(); if (r) r.status = 'done'; save(); cur = today(); go('today'); },
-  snooze: (v) => { snooze[v] = nowMin() + 10; go('today'); },
+  snooze: (v) => { const i = find(v, today()); if (i) { L.snoozeRest(i, nowMin()); save(); } go('today'); },
   skip: (v) => { const i = find(v, today()); if (i) i.status = 'skipped'; save(); say('Taken off today’s points'); go('today'); },
   felt: (v) => {
     const [id, f] = v.split(':'), i = find(id, today());
@@ -292,9 +322,26 @@ const acts = {
   signout: async () => {
     if (!await push()) { say("Can't sign out until your changes have synced"); return; }
     try { if (!(await post('logout')).ok) throw 0; } catch { say("Couldn't sign out. Try again when you're online"); return; }
+    await stopAlerts().catch(() => {}); alerts = 'off';
     signedIn = false; sync = {}; S = L.newState(); try { localStorage.removeItem(STORE); } catch {} go('signin'); render();
   },
   unlink: async () => { try { if (!(await post('unlink')).ok) throw 0; agents = 0; say('Assistants are disconnected'); } catch { say("Couldn't disconnect. Try again when you're online"); } render(); },
+  alertson: async () => {
+    try {
+      const allowed = await Notification.requestPermission();
+      if (allowed === 'granted') {
+        sayBox.textContent = 'Turning on. This can take half a minute.';
+        const reg = await Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(no, 10000))]);
+        const old = await reg.pushManager.getSubscription(); if (old) await old.unsubscribe();
+        const key = Uint8Array.from(atob(pushKey.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+        await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      }
+      await checkAlerts(); say(alerts === 'on' ? 'Reminders are on' : "Reminders weren't turned on");
+    } catch { say("Couldn't turn reminders on. Try again when you're online"); }
+    render();
+  },
+  alertsoff: async () => { try { await stopAlerts(); alerts = 'off'; say('Reminders are off'); } catch { say("Couldn't turn them off. Try again"); } render(); },
+  alerttest: async () => { try { const sub = await subscription(); if (!(await (await post('push/test', { endpoint: sub?.endpoint })).json()).ok) throw 0; say('Sent. It can take a few seconds'); } catch { say("The test couldn't be sent. Try again"); } },
   askwipe: () => { wipe = true; render(); },
   unwipe: () => { wipe = false; render(); },
   wipe: () => { S = L.newState(); if (sync.base) sync.wipe = true; wipe = false; cur = today(); save(); say('Everything deleted'); go('checkin'); },
@@ -351,7 +398,11 @@ function beat() {
 setInterval(beat, 20000);
 document.addEventListener('visibilitychange', beat);
 navigator.storage?.persist?.().catch(() => {});
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && isSecureContext) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  // A reminder was tapped while the app was already open.
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'today') { cur = today(); go('today'); push(); } });
+}
 addEventListener('online', push);
 // Show the saved plan straight away when there is one; otherwise find out first whether to ask for a password.
 if (sync.base) render();

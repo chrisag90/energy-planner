@@ -6,7 +6,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "test": "node --test logic.test.mjs sync.test.mjs server.test.mjs backup.test.mjs",
+    "test": "node --test logic.test.mjs sync.test.mjs server.test.mjs notify.test.mjs backup.test.mjs",
     "start": "node server/index.js",
     "set-password": "node server/set-password.js",
     "static": "python3 -m http.server 4173 -d app"
@@ -15,6 +15,7 @@
     "@modelcontextprotocol/sdk": "^1.32.3",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
+    "web-push": "^4.0.0",
     "zod": "^4.6.7"
   }
 }

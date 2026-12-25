@@ -7,12 +7,14 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { planStore } from './db.js';
 import { checkPassword, sessions, oauth, SCOPE } from './auth.js';
 import { buildMcp } from './mcp.js';
+import { notifier } from './notify.js';
 import { apply } from '../app/sync.js';
 
-export function createApp({ db, publicUrl, zone = 'Europe/London', proxies = 'loopback' }) {
+export function createApp({ db, publicUrl, zone = 'Europe/London', proxies = 'loopback', send }) {
   const app = express(), plan = planStore(db), session = sessions(db), base = new URL(publicUrl), secure = base.protocol === 'https:';
   const resource = new URL('/mcp', base), auth = oauth(db, resource), NAME = secure ? '__Host-planner' : 'planner';
   const cookie = (req) => (req.headers.cookie || '').split(/; */).find((c) => c.startsWith(NAME + '='))?.slice(NAME.length + 1);
+  const notify = app.locals.notify = notifier(db, plan, { publicUrl, send }), device = (req) => session.key(cookie(req));
   app.disable('x-powered-by'); app.set('trust proxy', proxies);
   app.use((req, res, next) => {
     res.set({ 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'same-origin', 'X-Frame-Options': 'DENY' });
@@ -26,7 +28,7 @@ export function createApp({ db, publicUrl, zone = 'Europe/London', proxies = 'lo
 
   const api = express.Router();
   api.use((req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
-  api.get('/me', (req, res) => { const ok = session.valid(cookie(req)); res.json({ planner: true, signedIn: ok, ...(ok && { agents: auth.agents() }) }); });
+  api.get('/me', (req, res) => { const ok = session.valid(cookie(req)); res.json({ planner: true, signedIn: ok, ...(ok && { agents: auth.agents(), pushKey: notify.key }) }); });
   api.use(ours);
   api.post('/login', tries, express.json({ limit: '2kb' }), async (req, res) => {
     if (!await checkPassword(db, req.body?.password)) return res.sendStatus(401);
@@ -40,6 +42,9 @@ export function createApp({ db, publicUrl, zone = 'Europe/London', proxies = 'lo
     res.json(now.rev === rev ? { rev } : { rev: now.rev, state: now.state });
   });
   api.post('/logout', (req, res) => { session.close(cookie(req)); res.clearCookie(NAME, { path: '/', secure, httpOnly: true, sameSite: 'strict' }).json({ ok: true }); });
+  api.post('/push', (req, res) => notify.add(req.body, device(req)) ? res.json({ ok: true }) : res.sendStatus(400));
+  api.post('/push/off', (req, res) => { notify.remove(String(req.body?.endpoint), device(req)); res.json({ ok: true }); });
+  api.post('/push/test', async (req, res) => { res.json({ ok: await notify.test(req.body?.endpoint, device(req)) }); });
   api.post('/unlink', (req, res) => { auth.unlink(); res.json({ ok: true }); });
   app.use('/api', api, (req, res) => res.sendStatus(404));
 

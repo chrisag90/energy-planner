@@ -25,6 +25,7 @@ export async function checkPassword(db, password) {
 
 export const sessions = (db) => ({
   length: SESSION,
+  key: (id) => hash(id),
   open() {
     const id = secret();
     db.prepare('DELETE FROM session WHERE expires < ?').run(now());

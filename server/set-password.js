@@ -18,5 +18,5 @@ function ask(label) {
 if (!process.stdin.isTTY) { console.error('Run this in a terminal.'); process.exit(1); }
 const a = await ask('New planner password (12 characters or more): '), b = await ask('Type it again: ');
 if (a !== b) { console.error("They don't match. Nothing was changed."); process.exit(1); }
-try { await setPassword(openDb(process.env.DATA_FILE || 'data/planner.db'), a); console.log('Password saved. Every device, and Claude, will need to sign in again.'); }
+try { await setPassword(openDb(process.env.DATA_FILE || 'data/planner.db'), a); console.log('Password saved. Every device and assistant will need to sign in again.'); }
 catch (e) { console.error(e.message); process.exit(1); }
