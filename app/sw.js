@@ -1,5 +1,5 @@
 // Network first, so updates arrive; the saved copy covers being offline.
-const CACHE = 'energy-planner-4';
+const CACHE = 'energy-planner-5';
 // Only these are ever saved. The plan itself and sign-in pages are never cached here.
 const FILES = ['./', 'style.css', 'app.js', 'logic.js', 'sync.js', 'manifest.webmanifest', 'icon.svg', 'icon-180.png', 'icon-512.png'];
 const KNOWN = new Set(FILES.map((f) => new URL(f, location.href).href));
@@ -14,15 +14,16 @@ self.addEventListener('fetch', (e) => {
   }).catch(async () => (await caches.match(e.request, { ignoreSearch: true })) || (e.request.mode === 'navigate' ? caches.match('./') : Response.error())));
 });
 
-// Rest reminders from the server. They arrive even when the app is closed.
+// Reminders and prompts from the server. They arrive even when the app is closed.
 self.addEventListener('push', (e) => {
   let d = {}; try { d = e.data.json(); } catch {}
-  e.waitUntil(self.registration.showNotification(d.title || 'Time to rest', { body: d.body || '', tag: d.tag || 'rest', renotify: true, icon: 'icon-180.png' }));
+  e.waitUntil(self.registration.showNotification(d.title || 'Time to rest', { body: d.body || '', tag: d.tag || 'rest', data: d.open, renotify: true, icon: 'icon-180.png' }));
 });
 self.addEventListener('notificationclick', (e) => {
+  const to = ['morning', 'evening'].includes(e.notification.data) ? e.notification.data : 'today';
   e.notification.close();
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((all) => {
-    if (!all.length) return self.clients.openWindow('./#today');
-    all[0].postMessage('today'); return all[0].focus();
+    if (!all.length) return self.clients.openWindow('./#' + to);
+    all[0].postMessage(to); return all[0].focus();
   }));
 });

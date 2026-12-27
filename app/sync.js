@@ -2,11 +2,12 @@
 import { newState, newDay, sanitize } from './logic.js';
 
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const PARTS = ['check', 'quiet', 'reviewed', 'signs', 'dismissed'];
+const PARTS = ['check', 'quiet', 'reviewed', 'signs', 'dismissed', 'intent', 'reflect'];
 const EMPTY = newDay();
 
 export function flatten(state) {
-  const out = new Map([['usual', state.usual]]);
+  const out = new Map([['usual', state.usual], ['focus', state.focus], ['share', state.share], ['prompts', state.prompts]]);
+  for (const p of state.patterns) out.set('p|' + p.id, p);
   for (const [k, t] of Object.entries(state.templates)) out.set('t|' + k, t);
   for (const l of state.later) out.set('l|' + l.id, l);
   for (const [k, d] of Object.entries(state.days)) {
@@ -21,7 +22,8 @@ function build(flat) {
   const day = (k) => raw.days[k] || (raw.days[k] = newDay());
   for (const [key, v] of flat) {
     const [type, a, b] = key.split('|');
-    if (key === 'usual') raw.usual = v;
+    if (['usual', 'focus', 'share', 'prompts'].includes(key)) raw[key] = v;
+    else if (type === 'p') raw.patterns.push(v);
     else if (type === 't') raw.templates.push(v);
     else if (type === 'l') raw.later.push(v);
     else if (type === 'd' && PARTS.includes(b)) day(a)[b] = v;

@@ -37,6 +37,17 @@ input:not([type=file]){font:inherit;font-weight:400;font-size:18px;color:inherit
 .err{color:var(--cost);font-weight:700}
 .points{display:flex;align-items:center;gap:16px}
 .points b{font-size:76px;line-height:1;color:var(--link)}
+.note>div>p.soft{font-size:15px}
+.mid{font-size:24px}
+textarea{font:inherit;font-weight:400;font-size:18px;color:inherit;width:100%;padding:10px 14px;border:2px solid var(--line);border-radius:14px;background:var(--card);resize:vertical}
+label.f small{display:block;font-weight:400}
+label.f.row{flex-direction:row;align-items:center}
+label.f.row input{width:130px}
+.say{text-align:left;padding:12px 16px}
+.line{font-size:23px;line-height:1.35;font-weight:700;padding:16px;border-radius:14px;background:rgba(255,255,255,.12);overflow-wrap:anywhere}
+.gone{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.note button.main{align-self:stretch}
+.day>span.grow{flex:1;width:auto;min-width:0;overflow-wrap:anywhere}
 /* The river */
 .river{position:relative}
 .river svg{position:absolute;left:0;top:0}
@@ -66,6 +77,7 @@ input:not([type=file]){font:inherit;font-weight:400;font-size:18px;color:inherit
 .calm .tick{display:flex;justify-content:space-between;align-items:center;min-height:56px;padding:0 16px}
 .calm .tick[aria-pressed=true]{background:#CFE1E1;color:#1D2B2C}
 .calm .link{border:0}
+.calm .bar>p{min-width:0;overflow-wrap:anywhere}
 /* Lists */
 .keep{display:flex;justify-content:space-between;align-items:center;gap:10px;min-height:62px;padding:0 18px;text-align:left;background:transparent}
 .keep[aria-pressed=true]{background:var(--card);border-color:var(--ink);color:var(--ink);font-weight:700}

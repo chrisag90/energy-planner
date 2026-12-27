@@ -1,9 +1,9 @@
 # Energy planner
 
-A personal day planner that tracks energy points and builds in rest. The app is plain HTML, CSS and JavaScript, no build step. It runs in two ways:
+A personal planner for working on one unhelpful pattern at a time, with a morning prompt, an evening look back, and a day plan that tracks energy points and builds in rest. Patterns and evening notes are hidden from assistants unless sharing is turned on in Settings. The app is plain HTML, CSS and JavaScript, no build step. It runs in two ways:
 
 - **On its own**, as static files. Data stays in the browser on each device. Pushing to `main` runs the tests and publishes `app` to https://chrisag90.github.io/energy-planner/
-- **With its server**, which adds a sign-in, syncing between devices and an MCP connector, so Claude or Gemini can help plan a day. It also sends rest reminders when the app is closed; on an iPhone or iPad, only once it's on the home screen.
+- **With its server**, which adds a sign-in, syncing between devices and an MCP connector, so Claude or Gemini can help plan a day. It also sends rest reminders and the morning and evening prompts when the app is closed; on an iPhone or iPad, only once it's on the home screen.
 
 ## Commands
 - `npm install`, then `npm run set-password`, then `npm start` runs the server at http://localhost:4180
@@ -27,7 +27,7 @@ The connector address is `PUBLIC_URL` followed by `/mcp`. Changing the password 
 - `app/logic.js`: energy rules, shared by the app and the server. The starting numbers are first guesses.
 - `app/sync.js`: splits the plan into pieces so edits from two places are both kept.
 - `server/mcp.js`: what an agent can see and do, and how it is asked to behave.
-- `server/notify.js`: sends a notification when a planned rest starts, to each device that turned reminders on. Its keys are in the database, so a restored backup keeps working.
+- `server/notify.js`: sends the daily prompts, planned rests and the end of a short break to each device that turned notifications on. Prompts never say what someone is working on. Its keys are in the database, so a restored backup keeps working.
 - `server/auth.js`: the password, sessions and sign-in for Claude and Gemini.
 
 ## Running it with Docker

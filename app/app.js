@@ -14,6 +14,9 @@ const minus = (n) => n < 0 ? '−' + -n : String(n);
 let sync = {}, S = load(), broken = false;
 let server = false, signedIn = false, busy = false, again = false, trouble = '', agents = 0, pushKey = '', alerts = 'none';
 let seen = today(), cur = seen, view = '', form = null, checks = [], keep = null, picks = null, wipe = false, sayTimer;
+let plan = null, pf = null, evStep = 0, evKey = '', dropping = false;
+// Screens with typing in them are never redrawn by syncing.
+const typing = () => ['form', 'pattern', 'evening'].includes(view);
 
 function load() {
   let raw = null;
@@ -50,7 +53,7 @@ async function push() {
     if (trouble) { trouble = ''; changed = true; }
   } catch { if (!trouble) { trouble = 'Not synced yet. Your changes are safe on this device.'; changed = view === 'settings'; } }
   busy = false;
-  if (changed && view !== 'form') render();
+  if (changed && !typing()) render();
   if (again) { again = false; return push(); }
   return ok;
 }
@@ -87,6 +90,12 @@ const clock = () => cur === today() ? nowMin() : cur > today() ? -1 : 1440;
 const restNow = () => (S.days[today()]?.items || []).find((i) => i.kind === 'rest' && i.status === 'resting')
   || (S.days[today()]?.items || []).find((i) => i.kind === 'rest' && !i.status && nowMin() >= L.toMin(i.start) && nowMin() < L.toMin(i.end));
 
+// Until 4 in the morning, looking back still means the day that has just gone.
+const lookDay = () => nowMin() < 240 ? L.shift(today(), -1) : today();
+const reflect = () => { const d = day(evKey), r = d.reflect ||= L.newReflect(S.focus); if (!r.pattern && !r.done) r.pattern = S.focus; return r; };
+const eveningNow = () => nowMin() >= Math.min(1080, S.prompts.evening ? L.toMin(S.prompts.evening) : 1080);
+const lowDay = () => !!S.days[today()]?.check && L.budgetOf(S, today()) < S.usual * 0.75;
+
 function say(text) { sayBox.textContent = text; clearTimeout(sayTimer); sayTimer = setTimeout(() => { sayBox.textContent = ''; }, 3500); }
 function go(v) { if (location.hash === '#' + v) render(); else location.hash = v; }
 
@@ -95,6 +104,20 @@ const btn = (act, label, { v = '', cls = '', on, aria } = {}) =>
   `<button type="button" data-act="${act}" data-v="${esc(v)}" class="${cls}"${on === undefined ? '' : ` aria-pressed="${on}"`}${aria ? ` aria-label="${esc(aria)}"` : ''}>${label}</button>`;
 const head = (title, link = '') => `<div class="bar"><h1 tabindex="-1">${title}</h1>${link}</div>`;
 const back = btn('go', 'Back', { v: 'today', cls: 'link' });
+const choices = (act, list, chosen, cls = 'two') => `<div class="${cls}">${list.map(([v, label]) => btn(act, esc(label), { v, on: [].concat(chosen).includes(v) })).join('')}</div>`;
+const same = (list) => list.map((x) => [x, x]);
+const ask = (title, body, hint = '') => `<div class="stack" role="group" aria-label="${esc(title)}"><div><h2>${title}</h2>${hint && `<p class="soft">${hint}</p>`}</div>${body}</div>`;
+const write = (attr, key, label, value, { hint = '', rows = 2, max = 500 } = {}) => `<label class="f"><span>${label}${hint && `<small class="soft">${hint}</small>`}</span>${rows ? `<textarea id="${attr}-${key}" data-${attr}="${key}" rows="${rows}" maxlength="${max}">${esc(value)}</textarea>` : `<input id="${attr}-${key}" data-${attr}="${key}" maxlength="${max}" autocomplete="off" value="${esc(value)}">`}</label>`;
+
+// What the person is working on, kept at the top of today.
+function focusCard() {
+  const p = L.focusOf(S), d = S.days[today()], i = d?.intent, k = lookDay();
+  const look = eveningNow() || k !== today() ? S.days[k]?.reflect?.done ? '' : btn('look', 'Look back on ' + (k === today() ? 'today' : dayName(k)), { cls: 'main' }) : '';
+  if (!p) return i && !look ? '' : `<div class="note cool">${look || `<p>What are you working on at the moment?</p><div class="row">${btn('go', 'Choose', { v: 'patterns' })}${btn('notice', 'Just notice for now')}</div>`}</div>`;
+  const line = i?.pattern === p.id && p.tries[i.use];
+  return `<div class="note cool"><div><p class="soft">Working on</p><h2>${esc(p.name)}</h2></div>${line ? `<p>If it happens: <b>${esc(line)}</b></p>` : ''}
+    ${look}<div class="row">${btn('go', "It's happening now", { v: 'moment' })}${line ? '' : btn('go', 'Get ready for today', { v: 'morning' })}${btn('go', 'Change', { v: 'patterns' })}</div></div>`;
+}
 
 const views = {
   checkin() {
@@ -106,11 +129,86 @@ const views = {
       <div class="two">${btn('checked', 'Plan my day', { cls: 'main' })}${btn('checked', 'Quiet day', { v: 'quiet', cls: 'outline' })}</div></div>`;
   },
 
+  morning() {
+    const p = L.focusOf(S), note = L.lastNote(S, today());
+    if (!p) return views.patterns();
+    plan = plan || { ...(S.days[today()]?.intent?.pattern === p.id ? S.days[today()].intent : { when: '', use: 0 }) };
+    const items = L.sorted((S.days[today()]?.items || []).filter((i) => i.kind === 'do' && L.toMin(i.end) > nowMin())).map((i) => i.name);
+    const parts = [['Morning', 720], ['Afternoon', 1020], ['Evening', 1440]].filter(([, end]) => nowMin() < end).map(([n]) => n);
+    return head('What to have ready', btn('go', 'Skip', { v: 'today', cls: 'link' }))
+      + (note ? `<div class="note cool"><p class="soft">Your note from ${dayName(note.key)}</p><p>${esc(note.note)}</p></div>` : '')
+      + `<div><p class="soft">You're working on</p><h2 class="mid">${esc(p.name)}</h2>${p.sign ? `<p>First sign: ${esc(p.sign)}</p>` : ''}${btn('go', 'Work on something else', { v: 'patterns', cls: 'link' })}</div>`
+      + (lowDay() ? `<div class="note"><p>You're starting with fewer points than usual, so this may be harder today. Taking a break early counts as doing it.</p></div>` : '')
+      + ask('When is it most likely today?', choices('when', same([...new Set([...items, ...parts, 'Not sure'])]), plan.when))
+      + (p.tries.length ? ask('If it happens, I will', `<div class="stack">${p.tries.map((t, i) => btn('usetry', esc(t), { v: i, on: plan.use === i, cls: 'say' })).join('')}</div>`) : '')
+      + `<div class="end">${btn('ready', "I'm ready", { cls: 'main' })}${btn('ready', "That's all I can do today", { v: 'light', cls: 'link' })}</div>`;
+  },
+
+  moment() {
+    const p = L.focusOf(S); if (!p) return views.today();
+    const first = S.days[today()]?.intent?.use || 0, list = [p.tries[first], ...p.tries.filter((_, i) => i !== first)].filter(Boolean);
+    return `<div class="bar"><p>${esc(p.name)}</p>${back}</div><h1 tabindex="-1">Stop here first. You don't have to fix this right now.</h1>
+      ${list.map((t) => `<p class="line">${esc(t)}</p>`).join('')}
+      <div class="end">${btn('usedit', 'I did one of these', { cls: 'main' })}${btn('away', 'Take 20 minutes, then go back')}<p>The break goes in today's plan. ${alerts === 'on' ? "You'll get a notification when it's time to go back." : 'Keep the app open to see when it ends.'}</p></div>`;
+  },
+
+  evening() {
+    evKey = evKey || lookDay();
+    const d = S.days[evKey] || L.newDay(), r = d.reflect || L.newReflect(S.focus), p = S.patterns.find((x) => x.id === (r.pattern || (r.done ? '' : S.focus)));
+    const steps = ['facts', 'friction', ...(p ? ['pattern'] : []), 'note'], n = Math.min(evStep, steps.length - 1), step = steps[n];
+    const body = {
+      facts: () => ask('What happened?', choices('sign', same(L.SIGNS), d.signs) + choices('fact', same(L.FACTS), r.facts), "Only things that happened. You don't need to know how you felt."),
+      friction: () => ask('What was the friction about?', choices('kinds', same(L.FRICTION), r.kinds), 'Leave this empty if there was none.')
+        + (r.kinds.length ? ask('Where in the day?', choices('where', same([...new Set([...L.sorted(d.items).filter((i) => i.kind === 'do').map((i) => i.name), 'Morning', 'Afternoon', 'Evening', ...r.where])]), r.where)) : ''),
+      pattern: () => `<p class="soft">${esc(p.name)}</p>` + ask('Did it come up today?', choices('came', [['yes', 'Yes'], ['no', 'No'], ['unsure', 'Not sure']], r.came, 'three'))
+        + (r.came === 'yes' ? write('ev', 'saw', 'What did you see or hear?', r.saw, { hint: 'Just what a camera would have picked up.' })
+          + (p.people ? ask('Was it about you?', choices('about', [['yes', 'Yes'], ['no', 'No'], ['unsure', "Don't know"]], r.about, 'three')) : '')
+          + ask('What did you do?', choices('did', same([...new Set([...p.moves, L.USED, L.ELSE])]), r.did)) + write('ev', 'next', 'What happened next?', r.next) : r.came === 'no' ? '<p>Good to know. Nothing more to answer here.</p>' : ''),
+      note: () => write('ev', 'note', "One line for tomorrow's you", r.note, { hint: 'It shows in the morning. You can leave it empty.', rows: 3 })
+        + (d.items.some((i) => i.kind === 'do') && evKey === today() ? btn('go', 'Score what today cost in points', { v: 'review', cls: 'link' }) : ''),
+    }[step]();
+    return `<div class="bar"><span class="soft">${dayName(evKey)}, ${n + 1} of ${steps.length}</span>${back}</div>` + (step === 'facts' ? `<h1 tabindex="-1">Look back on ${evKey === today() ? 'today' : dayName(evKey)}</h1>` : '<h1 tabindex="-1" class="gone">Look back</h1>') + body
+      + `<div class="end">${step === 'note' ? btn('enough', 'Finish', { cls: 'main' }) : btn('step', 'Next', { v: n + 1, cls: 'main' })}<div class="bar">${n ? btn('step', 'Previous', { v: n - 1, cls: 'link' }) : '<span></span>'}${step === 'note' ? '' : btn('enough', "That's enough for tonight", { cls: 'link' })}</div></div>`;
+  },
+
+  patterns() {
+    const p = L.focusOf(S), rest = S.patterns.filter((x) => x !== p), seenOften = L.lookBack(S, today(), 14), hints = seenOften.evenings >= 3 ? seenOften.kinds.filter(([, n]) => n >= 2).slice(0, 2) : [];
+    return head('What are you working on?', back) + `<p class="soft">One at a time is enough. The others wait here.</p>`
+      + (p ? `<div class="note cool"><p class="soft">Now</p><h2>${esc(p.name)}</h2><div class="row">${btn('openp', 'See or change it', { v: p.id })}${btn('focus', 'Pause it')}</div></div>` : '')
+      + (rest.length ? `<div class="stack"><h2>${p ? 'Work on a different one' : 'Choose one'}</h2>${rest.map((x) => btn('focus', esc(x.name), { v: x.id })).join('')}</div>` : '')
+      + (hints.length ? `<div class="stack"><div><h2>From your evenings</h2><p class="soft">These came up more than once in two weeks.</p></div>${hints.map(([k, n]) => btn('newp', `${k}, ${n} evenings`, { v: k })).join('')}</div>` : '')
+      + `<div class="end">${btn('newp', 'Add a pattern', { cls: S.patterns.length ? 'outline' : 'main' })}${p ? '' : btn('notice', "I'm not sure yet, just notice", { cls: 'link' })}${btn('go', 'What keeps coming up', { v: 'look', cls: 'link' })}</div>`;
+  },
+
+  pattern() {
+    const f = pf, old = S.patterns.some((p) => p.id === f.id);
+    return head(old ? 'Change this pattern' : 'Add a pattern', btn('go', 'Cancel', { v: 'patterns', cls: 'link' })) + '<p class="soft">Rough words are fine. Only the first and the "do instead" lines are needed.</p>'
+      + write('pf', 'name', 'What do you want to do less of?', f.name, { rows: 0, max: 80 }) + write('pf', 'trigger', 'What sets it off?', f.trigger)
+      + write('pf', 'sign', "What's the first sign?", f.sign, { hint: 'Something you do can be easier to spot than a feeling.' })
+      + write('pf', 'move0', 'What do you usually do?', f.move0, { rows: 0, max: 80 }) + write('pf', 'move1', 'Anything else you do?', f.move1, { rows: 0, max: 80 })
+      + write('pf', 'need', "What is it trying to do for you?", f.need) + write('pf', 'cost', 'What does it cost?', f.cost)
+      + write('pf', 'try0', 'What will you say or do instead?', f.try0) + write('pf', 'try1', "And if that's too much?", f.try1, { hint: 'Something smaller, such as taking a break.' })
+      + btn('people', "It's about how I react to someone", { on: f.people })
+      + `<div class="end">${f.err ? `<p class="err" role="alert">${f.err}</p>` : ''}${btn('savep', 'Save', { cls: 'main' })}
+      ${!old ? '' : dropping ? `<p class="err">This removes the pattern. Your evening notes stay.</p><div class="two">${btn('dropp', 'Remove it')}${btn('askdrop', 'Keep it', { cls: 'main' })}</div>` : btn('askdrop', 'Remove this pattern', { v: 'yes', cls: 'link' })}</div>`;
+  },
+
+  look() {
+    const w = L.lookBack(S, today()), p = L.focusOf(S), of = (n) => `${n} of ${w.evenings}`, list = (rows) => rows.slice(0, 4).map(([k, n]) => `<div class="day"><span class="grow">${esc(k)}</span><span>${of(n)}</span></div>`).join('');
+    if (!w.evenings) return head('Nothing to look back on yet', back) + '<p>This fills in as you finish evenings. A few are enough to start seeing what repeats.</p>';
+    return head('What keeps coming up', back) + `<p class="soft">From the ${w.evenings} evening${w.evenings === 1 ? '' : 's'} you recorded in the last seven days.${w.evenings < 3 ? ' Too few to call anything a pattern yet.' : ''}</p>`
+      + (p && w.asked ? `<div class="note cool"><h2>${esc(p.name)}</h2><p>Came up on ${w.came} of ${w.asked} evening${w.asked === 1 ? '' : 's'}.${w.came ? ` You used your plan ${w.used === 1 ? 'once' : w.used === 2 ? 'twice' : w.used ? `${w.used} times` : 'on none of them yet'}.` : ''}</p>
+        ${p.people && w.came ? `<p>Was it about you? Yes ${w.about.yes}, no ${w.about.no}, don't know ${w.about.unsure}.</p>` : ''}</div>` : '')
+      + (w.kinds.length ? `<div class="stack"><h2>Kinds of friction</h2><div>${list(w.kinds)}</div></div>` : '') + (w.where.length ? `<div class="stack"><h2>Where it was</h2><div>${list(w.where)}</div></div>` : '')
+      + (w.facts.length ? `<div class="stack"><h2>What happened</h2><div>${list(w.facts)}</div></div>` : '')
+      + `<div class="end">${p ? `<h2>Is this still the right thing to work on?</h2>${btn('go', 'Keep going', { v: 'today', cls: 'main' })}<div class="two">${btn('openp', 'Adjust it', { v: p.id })}${btn('go', 'Swap it', { v: 'patterns' })}</div>` : btn('go', 'Choose something to work on', { v: 'patterns', cls: 'main' })}</div>`;
+  },
+
   today() {
     const d = day(), isToday = cur === today(), now = clock(), budget = L.budgetOf(S, cur);
     const other = isToday ? btn('day', 'Plan tomorrow', { v: L.shift(today(), 1), cls: 'link' }) : btn('day', 'Back to today', { v: today(), cls: 'link' });
-    const top = `<div class="bar"><span>${isToday ? dayName(cur) : 'Tomorrow, ' + dayName(cur)}</span>${other}</div>`;
-    const foot = `<div class="end"><div class="two">${btn('new', 'Add activity', { cls: 'main' })}${isToday ? btn('go', 'Review day', { v: 'review', cls: 'outline' }) : btn('go', 'Quiet day', { v: 'quiet', cls: 'outline' })}</div>
+    const top = `<div class="bar"><span>${isToday ? dayName(cur) : 'Tomorrow, ' + dayName(cur)}</span>${other}</div>` + (isToday ? focusCard() : '');
+    const foot = `<div class="end"><div class="two">${btn('new', 'Add activity', { cls: 'main' })}${isToday ? btn('look', 'Look back', { cls: 'outline' }) : btn('go', 'Quiet day', { v: 'quiet', cls: 'outline' })}</div>
       ${isToday ? btn('go', 'Something came up, or I need a break', { v: 'quick' }) : ''}
       <div class="bar">${btn('go', 'Last seven days', { v: 'week', cls: 'link' })}${isToday ? btn('go', 'Check-in', { v: 'checkin', cls: 'link' }) : ''}${btn('go', 'Settings', { v: 'settings', cls: 'link' })}</div></div>`;
     if (d.quiet) return top + `<h1 tabindex="-1" class="big">Quiet day</h1><p>${d.items.length ? 'Only these. The rest of the day is for resting.' : 'Nothing has to happen. The day is for resting.'}</p>
@@ -164,7 +262,7 @@ const views = {
     if (!r) return views.today();
     const used = -S.days[today()].items.filter((i) => i.kind === 'do' && L.toMin(i.end) <= nowMin()).reduce((n, i) => n + L.change(i), 0);
     if (r.status === 'resting') return `<p>Until ${r.end}</p><h1 tabindex="-1" class="big">${esc(r.name)}</h1>
-      <p>${nowMin() >= L.toMin(r.end) ? 'The planned time is up. Take longer if you can.' : "Nothing else needs you until then."}</p><div class="end">${btn('rested', 'Finish resting', { cls: 'main' })}</div>`;
+      <p>${nowMin() >= L.toMin(r.end) ? r.back ? 'Time to go back, even just to say you need longer.' : 'The planned time is up. Take longer if you can.' : "Nothing else needs you until then."}</p><div class="end">${btn('rested', r.back ? 'Go back' : 'Finish resting', { cls: 'main' })}</div>`;
     return `<p>${r.start} to ${r.end}</p><h1 tabindex="-1" class="big">Time to rest: ${esc(r.name)}</h1>
       ${used ? `<p>You may not feel tired yet. You've used ${used} points today.</p>` : ''}
       <div class="stack"><h2>Check these before you go</h2>${['Had a drink', 'Had something to eat', 'Been to the loo', 'Unclenched jaw and shoulders'].map((c, i) => btn('tick', `<span>${c}</span><span>${checks.includes(i) ? 'Done' : ''}</span>`, { v: i, on: checks.includes(i), cls: 'tick' })).join('')}</div>
@@ -194,7 +292,7 @@ const views = {
       <div>${w.days.map((d) => { const over = d.used - d.budget; return `<div class="day"><span>${dayName(d.key, 'short')}</span><div class="track">${d.known ? `<i style="width:${pc(d.budget)};border:2px solid var(--river)"></i><i style="width:${pc(Math.min(d.used, d.budget))};background:var(--river)"></i>${over > 0 ? `<i style="left:${pc(d.budget)};width:${pc(over)};background:var(--over)"></i>` : ''}` : ''}</div><span>${d.known ? over > 0 ? `<b>${over} over</b>` : -over + ' left' : 'no plan'}</span></div>`; }).join('')}</div>
       <p class="soft">Filled is used, outline is what you had, orange is over.</p>`
       + (Object.keys(signs).length ? `<div class="stack"><h2>Signs you ticked</h2>${Object.entries(signs).map(([s, k]) => `<p>${s}: ${k.join(', ')}</p>`).join('')}</div>` : '')
-      + `<div class="end">${w.limit ? `<div class="note cool"><p><b>Keep ${forToday ? 'today' : 'tomorrow'} to ${w.limit} points or fewer.</b>${plan === null ? '' : ` You have ${plan} planned.`}</p>${forToday ? btn('go', 'Make today quieter', { v: 'quiet', cls: 'main' }) : btn('tomorrow', 'Make tomorrow quieter', { v: 'quiet', cls: 'main' })}</div>` : btn('tomorrow', 'Plan tomorrow', { v: 'today', cls: 'main' })}</div>`;
+      + btn('go', 'What keeps coming up', { v: 'look', cls: 'link' }) + `<div class="end">${w.limit ? `<div class="note cool"><p><b>Keep ${forToday ? 'today' : 'tomorrow'} to ${w.limit} points or fewer.</b>${plan === null ? '' : ` You have ${plan} planned.`}</p>${forToday ? btn('go', 'Make today quieter', { v: 'quiet', cls: 'main' }) : btn('tomorrow', 'Make tomorrow quieter', { v: 'quiet', cls: 'main' })}</div>` : btn('tomorrow', 'Plan tomorrow', { v: 'today', cls: 'main' })}</div>`;
   },
 
   quiet() {
@@ -215,19 +313,21 @@ const views = {
     return head('Settings', back) + `<div class="bar"><div><h2>Points in a usual day</h2><p class="soft">Lower this if days keep running over.</p></div><div class="step">${btn('usual', '−', { v: -1, aria: 'One point less' })}<b>${S.usual}</b>${btn('usual', '+', { v: 1, aria: 'One point more' })}</div></div>
       <div class="stack"><h2>Your data</h2><p class="soft">${server ? (!signedIn ? 'Signed out. Changes are staying on this device.' : trouble || 'Saved on your server, with a copy on this device.') : 'Everything stays in this browser on this device. Clearing browser data deletes it, so save a backup now and then.'}</p>
       ${btn('export', 'Save a backup')}<label class="file">Restore a backup<input type="file" accept="application/json,.json" data-file></label>${server && signedIn ? btn('signout', 'Sign out on this device') : ''}</div>
-      ${server && signedIn ? `<div class="stack"><h2>AI assistants</h2><p class="soft">${agents ? 'Connected. Claude or Gemini can read and change your plan.' : 'Not connected.'}</p>${agents ? btn('unlink', 'Disconnect assistants') : ''}</div>` : ''}
-      <div class="stack"><h2>Rest reminders</h2>${alertsBox()}</div>
-      <div class="end">${wipe ? `<p class="err">This deletes every day and every saved activity. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
+      ${server && signedIn ? `<div class="stack"><h2>AI assistants</h2><p class="soft">${agents ? 'Connected. Claude or Gemini can read and change your plan.' : 'Not connected.'}</p>
+      <p class="soft">${S.share ? 'They can also read your patterns and evening notes.' : "They can't see your patterns or evening notes."}</p>${btn('share', S.share ? 'Stop sharing my notes' : 'Let assistants read my notes')}${agents ? btn('unlink', 'Disconnect assistants') : ''}</div>` : ''}
+      <div class="stack"><h2>Daily prompts</h2>${[['morning', 'Morning'], ['evening', 'Evening']].map(([k, t]) => S.prompts[k] ? `<div class="bar"><label class="f row">${t}<input id="p-${k}" type="time" data-prompt="${k}" value="${S.prompts[k]}"></label>${btn('prompt', 'Turn off', { v: k, cls: 'link', aria: `Turn off the ${k} prompt` })}</div>` : `<div class="bar"><b>${t}</b>${btn('prompt', 'Turn on', { v: k, cls: 'link', aria: `Turn on the ${k} prompt` })}</div>`).join('')}</div>
+      <div class="stack"><h2>Notifications</h2>${alertsBox()}</div>
+      <div class="end">${wipe ? `<p class="err">This deletes every day, saved activity, pattern and note. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
   },
 };
 
 function alertsBox() {
   if (!server || !signedIn) return `<p class="soft">These appear while the app is open. ${server ? 'Sign in to get them when it\'s closed.' : "It can't alert you when it's closed."}</p>`;
-  if (alerts === 'on') return `<p class="soft">On for this device. You'll get a notification when a planned rest starts, even with the app closed.</p><div class="two">${btn('alerttest', 'Send a test')}${btn('alertsoff', 'Turn off')}</div>`;
+  if (alerts === 'on') return `<p class="soft">On for this device. You'll get your daily prompts and planned rests, even with the app closed.</p><div class="two">${btn('alerttest', 'Send a test')}${btn('alertsoff', 'Turn off')}</div>`;
   if (alerts === 'blocked') return `<p class="soft">Notifications are blocked. Allow them for Energy planner in this device's settings, then open the app again.</p>`;
   if (alerts === 'home') return `<p class="soft">On an iPhone or iPad these only work from the home screen. Tap Share, then Add to Home Screen, and open the app from its icon.</p>`;
   if (alerts === 'none') return `<p class="soft">These appear while the app is open. This browser can't show them when it's closed.</p>`;
-  return `<p class="soft">Get a notification when a planned rest starts, even with the app closed.</p>${btn('alertson', 'Turn on for this device', { cls: 'main' })}`;
+  return `<p class="soft">Get your daily prompts and planned rests as notifications, even with the app closed.</p>${btn('alertson', 'Turn on for this device', { cls: 'main' })}`;
 }
 
 const movable = () => L.sorted(day().items.filter((i) => i.kind === 'do' && L.toMin(i.end) > clock()));
@@ -271,12 +371,15 @@ const use = (t) => { form = { ...form, name: t.name, kind: t.kind, base: t.base,
 const find = (id, k = cur) => day(k).items.find((i) => i.id === id);
 const sendLater = (it) => L.sendLater(S, cur, it, uid());
 
+// Notes in the moment that the pattern came up, so the evening questions start half answered.
+const came = (used) => { evKey = lookDay(); const r = reflect(); r.pattern = S.focus; r.came = 'yes'; r.done = false; if (used && !r.did.includes(L.USED)) r.did.push(L.USED); evKey = ''; };
+
 const acts = {
-  go: (v) => { if (view === 'week' && v === 'quiet') cur = today(); keep = null; picks = null; wipe = false; go(v); },
+  go: (v) => { if (view === 'week' && v === 'quiet') cur = today(); keep = null; picks = null; wipe = false; plan = null; dropping = false; if (v !== 'review') evKey = ''; go(v); },
   day: (v) => { cur = v; go('today'); },
   tomorrow: (v) => { cur = L.shift(today(), 1); keep = null; go(v); },
   pick: (v) => { const [q, i] = v.split(':'); picks = { ...picks, [q]: +i }; render(); },
-  checked: (v) => { cur = today(); day().check = picks; if (v !== 'quiet') day().quiet = false; picks = null; keep = null; save(); go(v || 'today'); },
+  checked: (v) => { cur = today(); day().check = picks; if (v !== 'quiet') day().quiet = false; picks = null; keep = null; save(); go(v || (L.focusOf(S) && !day().intent ? 'morning' : 'today')); },
   new: () => { form = newForm(); go('form'); },
   edit: (v) => { const i = find(v); if (i) { form = { ...i, extras: [...i.extras] }; go('form'); } },
   kind: (v) => { if (form.kind !== v) form = { ...form, kind: v, base: v === 'rest' ? 2 : 3, extras: [] }; render(); },
@@ -299,7 +402,7 @@ const acts = {
   nothanks: (v) => { day().dismissed.push(v); save(); render(); },
   copy: (v) => { day().items = S.days[v].items.map(({ felt, status, ...i }) => ({ ...i, extras: [...i.extras], base: S.templates[L.tplKey(i.name)]?.base || i.base, id: uid() })); save(); render(); },
   log: (v) => { cur = today(); const e = Math.max(1, nowMin()); day().items.push({ id: uid(), name: 'Something unplanned', kind: 'do', base: +v, extras: [], start: L.toTime(Math.max(0, e - 30)), end: L.toTime(e) }); save(); say('Logged'); go('today'); },
-  break: () => { cur = today(); const s = Math.min(1438, nowMin()), t = usualRest(); day().items.push({ id: uid(), name: t.name, kind: 'rest', base: t.base, extras: [], start: L.toTime(s), end: L.toTime(s + 30), status: 'resting' }); save(); go('rest'); },
+  break: (v) => { cur = today(); const s = Math.min(1438, nowMin()), t = v ? { name: 'Short break', base: 1 } : usualRest(); day().items.push({ id: uid(), name: t.name, kind: 'rest', base: t.base, extras: [], start: L.toTime(s), end: L.toTime(s + (+v || 30)), status: 'resting', ...(v && { back: true }) }); save(); go('rest'); },
   tick: (v) => { checks = checks.includes(+v) ? checks.filter((c) => c !== +v) : [...checks, +v]; render(); },
   resting: (v) => { const i = find(v, today()); if (i) i.status = 'resting'; checks = []; save(); render(); },
   rested: () => { const r = restNow(); if (r) r.status = 'done'; save(); cur = today(); go('today'); },
@@ -312,8 +415,35 @@ const acts = {
   },
   learn: (v) => { const t = S.templates[v]; t.base = L.lesson(t).to; t.history = []; save(); say(`${t.name} now starts at ${t.base}`); render(); },
   unlearn: (v) => { S.templates[v].history = []; save(); render(); },
-  sign: (v) => { const d = day(today()); d.signs = d.signs.includes(v) ? d.signs.filter((s) => s !== v) : [...d.signs, v]; save(); render(); },
-  finish: () => { day(today()).reviewed = true; save(); go('week'); },
+  look: () => { evKey = lookDay(); evStep = 0; day(evKey); go('evening'); },
+  step: (v) => { evStep = +v; render(); scrollTo(0, 0); app.querySelector('h1')?.focus({ preventScroll: true }); },
+  enough: () => { reflect().done = true; save(); const sunday = L.keyDate(evKey).getDay() === 0; evKey = ''; evStep = 0; cur = today(); say("Saved. That's all for tonight"); go(sunday ? 'look' : 'today'); },
+  ...Object.fromEntries([['fact', 'facts'], ['kinds', 'kinds'], ['where', 'where'], ['did', 'did']].map(([act, k]) => [act, (v) => { const r = reflect(); r[k] = r[k].includes(v) ? r[k].filter((x) => x !== v) : [...r[k], v]; save(); render(); }])),
+  ...Object.fromEntries(['came', 'about'].map((k) => [k, (v) => { const r = reflect(); r[k] = r[k] === v ? '' : v; save(); render(); }])),
+  when: (v) => { plan.when = plan.when === v ? '' : v; render(); },
+  usetry: (v) => { plan.use = +v; render(); },
+  ready: (v) => { cur = today(); const p = L.focusOf(S); day().intent = { pattern: p.id, when: v ? '' : plan.when, use: v ? Math.max(0, p.tries.length - 1) : plan.use }; plan = null; save(); go('today'); },
+  notice: () => { cur = today(); day().intent = { pattern: '', when: '', use: 0 }; save(); say('Fine. The evenings will show what repeats'); go('today'); },
+  usedit: () => { came(true); save(); cur = today(); say('Noted for this evening'); go('today'); },
+  away: () => { came(true); acts.break('20'); },
+  focus: (v) => { S.focus = v; plan = null; day(today()).intent = null; save(); go(v ? 'morning' : 'patterns'); render(); },
+  newp: (v) => { pf = { id: uid(), name: v, trigger: '', sign: '', move0: '', move1: '', need: '', cost: '', try0: '', try1: '', people: v === 'People' }; go('pattern'); },
+  openp: (v) => { const p = S.patterns.find((x) => x.id === v); if (p) { pf = { ...p, move0: p.moves[0] || '', move1: p.moves[1] || '', try0: p.tries[0] || '', try1: p.tries[1] || '' }; go('pattern'); } },
+  people: () => { pf.people = !pf.people; render(); },
+  savep: () => {
+    const { move0, move1, try0, try1, err, ...p } = pf; p.name = p.name.trim(); p.tries = [try0, try1].map((x) => x.trim()).filter(Boolean); p.moves = [move0, move1, ...(p.moves || []).slice(2)].map((x) => x.trim()).filter(Boolean);
+    pf.err = !p.name ? 'Say what you want to do less of.' : !p.tries.length ? 'Add one thing to say or do instead.' : '';
+    if (pf.err) return render();
+    const at = S.patterns.findIndex((x) => x.id === p.id);
+    if (at < 0) { S.patterns.push(p); S.focus = p.id; day(today()).intent = null; } else S.patterns[at] = p;
+    save(); go(at < 0 ? 'morning' : 'patterns');
+  },
+  askdrop: (v) => { dropping = !!v; render(); },
+  dropp: () => { S.patterns = S.patterns.filter((p) => p.id !== pf.id); if (S.focus === pf.id) S.focus = ''; dropping = false; save(); say('Pattern removed'); go('patterns'); },
+  share: () => { S.share = !S.share; save(); render(); },
+  prompt: (v) => { S.prompts[v] = S.prompts[v] ? '' : L.PROMPTS[v]; save(); render(); },
+  sign: (v) => { const d = day(view === 'evening' ? evKey : today()); d.signs = d.signs.includes(v) ? d.signs.filter((s) => s !== v) : [...d.signs, v]; save(); render(); },
+  finish: () => { day(today()).reviewed = true; save(); go(evKey ? 'evening' : 'week'); },
   keep: (v) => { keep = keep.includes(v) ? keep.filter((k) => k !== v) : [...keep, v]; render(); },
   hush: () => { for (const i of movable()) if (!keep.includes(i.id)) sendLater(i); day().quiet = true; keep = null; save(); go('today'); },
   loud: () => { day().quiet = false; save(); render(); },
@@ -352,11 +482,14 @@ function render() {
   if (!views[v] || (v === 'signin' && (!server || signedIn))) v = 'today';
   if (server && !signedIn && !sync.base) v = 'signin';
   if (v === 'form' && !form) v = 'today';
+  if (v === 'pattern' && !pf) v = 'patterns';
+  if (v === 'moment' && !L.focusOf(S)) v = 'today';
+  if (v === 'morning') { cur = today(); if (!S.days[cur]?.check) v = 'checkin'; else if (!L.focusOf(S)) v = 'patterns'; }
   if (v === 'rest' && !restNow()) v = 'today';
   if (v === 'today' && cur === today()) { if (restNow()) v = 'rest'; else if (!S.days[cur]?.check) v = 'checkin'; }
   const moved = v !== view, el = document.activeElement, focus = !moved && el && (el.id ? '#' + el.id : el.dataset?.act ? `[data-act="${el.dataset.act}"][data-v="${CSS.escape(el.dataset.v)}"]` : null);
   view = v;
-  document.body.classList.toggle('calm', v === 'rest');
+  document.body.classList.toggle('calm', v === 'rest' || v === 'moment');
   app.innerHTML = (broken ? `<div class="note" role="alert"><p>This browser won't let the app save. Your changes will be lost when you close it.</p></div>` : '') + (server && !signedIn && v !== 'signin' ? `<div class="note"><p>You're signed out. Changes are staying on this device.</p><div class="row">${btn('go', 'Sign in', { v: 'signin' })}</div></div>` : '') + views[v]();
   if (moved) { scrollTo(0, 0); app.querySelector('h1')?.focus({ preventScroll: true }); }
   else if (focus) app.querySelector(focus)?.focus({ preventScroll: true });
@@ -375,8 +508,10 @@ app.addEventListener('submit', async (e) => {
     await connect(); await push(); go('today'); render();
   } catch { tell("Can't reach the server. Check your connection."); }
 });
-app.addEventListener('input', (e) => { const k = e.target.dataset.in; if (k) form[k] = e.target.value; });
+app.addEventListener('input', (e) => { const { in: k, ev, pf: p } = e.target.dataset, v = e.target.value; if (k) form[k] = v; if (p) pf[p] = v; if (ev) reflect()[ev] = v; });
 app.addEventListener('change', async (e) => {
+  if (e.target.dataset.ev) save();
+  if (e.target.dataset.prompt && e.target.value) { S.prompts[e.target.dataset.prompt] = e.target.value; save(); }
   if (e.target.dataset.in === 'name' && !form.id) { const t = S.templates[L.tplKey(form.name)]; if (t) { use(t); setTimeout(render); } }
   if ('file' in e.target.dataset && e.target.files[0]) {
     try {
@@ -387,11 +522,12 @@ app.addEventListener('change', async (e) => {
   }
 });
 addEventListener('hashchange', render);
-addEventListener('storage', (e) => { if (e.key === STORE) { S = load(); if (view !== 'form') render(); } });
+addEventListener('storage', (e) => { if (e.key === STORE) { S = load(); if (!typing()) render(); } });
 // Refresh the clock on the calm screens only, so nothing changes under your fingers.
 function beat() {
   if (document.hidden) return;
   push();
+  if (typing()) return;
   if (today() !== seen) { seen = cur = today(); picks = null; keep = null; go('today'); }
   else if (view === 'today' || (view === 'rest' && restNow()?.status === 'resting')) render();
 }
@@ -401,7 +537,7 @@ navigator.storage?.persist?.().catch(() => {});
 if ('serviceWorker' in navigator && isSecureContext) {
   navigator.serviceWorker.register('sw.js').catch(() => {});
   // A reminder was tapped while the app was already open.
-  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'today') { cur = today(); go('today'); push(); } });
+  navigator.serviceWorker.addEventListener('message', (e) => { if (['today', 'morning', 'evening'].includes(e.data)) { cur = today(); if (e.data === 'evening') { evKey = lookDay(); evStep = 0; } go(e.data); push(); } });
 }
 addEventListener('online', push);
 // Show the saved plan straight away when there is one; otherwise find out first whether to ask for a password.

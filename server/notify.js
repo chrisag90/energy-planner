@@ -1,9 +1,9 @@
-// Sends a notification to each device when a planned rest starts, so it arrives with the app closed.
+// Sends each device its rest reminders and the morning and evening prompts, so they arrive with the app closed.
 import * as webpush from 'web-push';
 import * as L from '../app/logic.js';
 import { clockIn } from './mcp.js';
 
-const LATE = 15, DEVICES = 10, EVERY = 20e3;
+const LATE = 15, PROMPT_LATE = 60, DEVICES = 10, EVERY = 20e3;
 // Only the browsers' own notification services, so the server can't be pointed at anything else.
 const SERVICES = /^(fcm\.googleapis\.com|([\w-]+\.)*push\.apple\.com|([\w-]+\.)*push\.services\.mozilla\.com|([\w-]+\.)*notify\.windows\.com)$/;
 const now = () => Math.floor(Date.now() / 1000);
@@ -13,6 +13,23 @@ export function dueRests(state, clock) {
     const start = L.toMin(i.start);
     return i.kind === 'rest' && !i.status && clock.minutes >= start && clock.minutes < Math.min(L.toMin(i.end), start + LATE);
   });
+}
+
+// Breaks taken with a promise to come back, once their time is up.
+export const dueBacks = (state, clock) => (state.days[clock.today]?.items || []).filter((i) => i.back && i.status === 'resting' && clock.minutes >= L.toMin(i.end) && clock.minutes < L.toMin(i.end) + LATE);
+// These say nothing about what the person is working on, because anyone may see the lock screen.
+const PROMPT = { morning: ['Ready to start the day?', 'Three minutes to choose what to have ready.'], evening: ['Time to look back', 'Three minutes on how today went. One tap is enough.'] };
+export function duePrompts(state, clock) {
+  const day = state.days[clock.today], done = { morning: !!day?.intent, evening: !!day?.reflect?.done };
+  return Object.keys(PROMPT).filter((k) => { const t = state.prompts[k], at = t && L.toMin(t); return t && !done[k] && clock.minutes >= at && clock.minutes < at + PROMPT_LATE; });
+}
+function due(state, clock) {
+  const left = (end) => Math.max(60, (end - clock.minutes) * 60);
+  return [
+    ...dueRests(state, clock).map((r) => ({ key: [clock.today, r.id, r.start], seconds: left(L.toMin(r.end)), message: { title: `Time to rest: ${r.name}`, body: `Until ${r.end}. You may not feel tired yet.`, tag: r.id } })),
+    ...dueBacks(state, clock).map((r) => ({ key: [clock.today, r.id, 'back', r.end], seconds: 1800, message: { title: 'Your break is up', body: 'Go back if you can, even just to say you need longer.', tag: r.id } })),
+    ...duePrompts(state, clock).map((k) => ({ key: [clock.today, 'prompt', k], seconds: left(L.toMin(state.prompts[k]) + PROMPT_LATE), message: { title: PROMPT[k][0], body: PROMPT[k][1], tag: k, open: k } })),
+  ];
 }
 
 export function notifier(db, plan, { publicUrl, send = webpush.sendNotification }) {
@@ -66,10 +83,10 @@ export function notifier(db, plan, { publicUrl, send = webpush.sendNotification 
       const { state } = plan.read();
       await Promise.all(devices.map(async (d) => {
         const clock = clockIn(d.zone, at);
-        for (const r of dueRests(state, clock)) {
-          const rest = [clock.today, r.id, r.start].join('|');
+        for (const r of due(state, clock)) {
+          const rest = r.key.join('|');
           if (db.prepare('SELECT 1 FROM sent WHERE rest = ? AND endpoint = ?').get(rest, d.endpoint)) continue;
-          const ok = await deliver(d, { title: `Time to rest: ${r.name}`, body: `Until ${r.end}. You may not feel tired yet.`, tag: r.id }, (L.toMin(r.end) - clock.minutes) * 60);
+          const ok = await deliver(d, r.message, r.seconds);
           if (ok) db.prepare('INSERT OR IGNORE INTO sent VALUES (?, ?, ?)').run(rest, d.endpoint, now());
         }
       }));
@@ -78,7 +95,7 @@ export function notifier(db, plan, { publicUrl, send = webpush.sendNotification 
 
   async function test(endpoint, session) {
     const d = db.prepare('SELECT * FROM push WHERE endpoint = ? AND session = ?').get(String(endpoint), session);
-    return !!d && deliver(d, { title: 'Rest reminders are on', body: 'This is what one looks like.', tag: 'test' }, 300);
+    return !!d && deliver(d, { title: 'Notifications are on', body: 'This is what one looks like.', tag: 'test' }, 300);
   }
   return {
     key: keys.publicKey, add, remove, test, tick,

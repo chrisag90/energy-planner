@@ -7,6 +7,10 @@ export const QUESTIONS = [
 ];
 export const EXTRAS = ['Noise or light', 'Other people', 'Masking', 'Travel', 'Somewhere new', 'Uncertain plan'];
 export const SIGNS = ['Noise felt too much', 'Skipped a meal', 'Shorter replies', "Couldn't settle"];
+export const FACTS = ['Cancelled something', "Couldn't start something", 'Stayed up late', 'Rushed or ran late', 'Hid away for a while', 'Something went well'];
+export const FRICTION = ['Starting', 'Switching', 'People', 'Noise or light', 'Change of plan', 'Too much at once'];
+export const USED = 'Used my plan', ELSE = 'Something else';
+export const PROMPTS = { morning: '08:00', evening: '20:30' };
 export const HEAVY = 0.85;
 const REST_AFTER_POINTS = 6, REST_AFTER_MINS = 120, MIN_GAP = 15, THIN = 0.2;
 
@@ -18,8 +22,11 @@ export const keyDate = (k) => { const [y, m, d] = k.split('-').map(Number); retu
 export const shift = (k, n) => { const d = keyDate(k); d.setDate(d.getDate() + n); return dateKey(d); };
 export const tplKey = (name) => name.trim().toLowerCase();
 
-export const newState = () => ({ v: 1, usual: 20, templates: {}, days: {}, later: [] });
-export const newDay = () => ({ check: null, quiet: false, items: [], signs: [], dismissed: [], reviewed: false });
+export const newState = () => ({ v: 1, usual: 20, templates: {}, days: {}, later: [], patterns: [], focus: '', prompts: { ...PROMPTS }, share: false });
+export const newDay = () => ({ check: null, quiet: false, items: [], signs: [], dismissed: [], reviewed: false, intent: null, reflect: null });
+// The evening look back. `came` is whether the pattern being worked on showed up.
+export const newReflect = (pattern = '') => ({ pattern, facts: [], where: [], kinds: [], came: '', saw: '', about: '', did: [], next: '', note: '', done: false });
+export const focusOf = (state) => state.patterns.find((p) => p.id === state.focus) || null;
 
 export const budgetFrom = (check, usual) =>
   Math.max(1, QUESTIONS.reduce((n, q) => n + q.options[check[q.id]][1], usual));
@@ -102,6 +109,22 @@ export function week(state, today) {
   return { days, streak, limitDay: last === 6 ? shift(today, 1) : today, limit: limit && Math.max(1, Math.round(state.usual * limit)) };
 }
 
+const tally = (lists) => Object.entries(lists.flat().reduce((o, x) => (o[x] = (o[x] || 0) + 1, o), Object.create(null))).sort((a, b) => b[1] - a[1]);
+// What keeps coming up over the last `n` days. Counts evenings, and only those that were recorded.
+export function lookBack(state, today, n = 7) {
+  const all = [];
+  for (let i = n - 1; i >= 0; i--) { const key = shift(today, -i), r = state.days[key]?.reflect; if (r?.done) all.push({ key, ...r }); }
+  const mine = all.filter((r) => r.pattern && r.pattern === state.focus), came = mine.filter((r) => r.came === 'yes');
+  return { evenings: all.length, kinds: tally(all.map((r) => r.kinds)), where: tally(all.map((r) => r.where)), facts: tally(all.map((r) => r.facts)),
+    asked: mine.length, came: came.length, used: came.filter((r) => r.did.includes(USED)).length,
+    about: { yes: came.filter((r) => r.about === 'yes').length, no: came.filter((r) => r.about === 'no').length, unsure: came.filter((r) => r.about === 'unsure').length } };
+}
+// The last note left for "tomorrow's you", if it is recent enough to still make sense.
+export function lastNote(state, today) {
+  for (let i = 1; i <= 3; i++) { const key = shift(today, -i), note = state.days[key]?.reflect?.note; if (note) return { key, note }; }
+  return null;
+}
+
 // Edits shared by the app and the server. They change `state` in place.
 export const usualRest = (state) => Object.values(state.templates).filter((t) => t.kind === 'rest').sort((a, b) => b.uses - a.uses)[0]
   || { name: 'Quiet rest', kind: 'rest', base: 2, extras: [] };
@@ -139,10 +162,16 @@ export function sanitize(raw) {
   const str = (v) => String(v ?? '').slice(0, 80);
   const arr = (v) => Array.isArray(v) ? v : [];
   const time = (v) => /^([01]\d|2[0-3]):[0-5]\d$/.test(v);
+  const text = (v) => String(v ?? '').slice(0, 500), texts = (v, n) => [...new Set(arr(v).map(str).filter((x) => x.trim()))].slice(0, n), one = (v, of) => of.includes(v) ? v : '';
   const extras = (v) => [...new Set(arr(v).filter((x) => EXTRAS.includes(x)))];
   const base = (o) => ({ name: str(o.name), kind: o.kind === 'rest' ? 'rest' : 'do', base: int(o.base, 1, 10, 3), extras: extras(o.extras) });
   const out = newState();
   out.usual = int(raw.usual, 5, 60, 20);
+  out.share = raw.share === true;
+  for (const k of Object.keys(PROMPTS)) { const v = raw.prompts?.[k]; if (v === '' || time(v)) out.prompts[k] = v; }
+  out.patterns = arr(raw.patterns).filter((p) => p && str(p.id) && str(p.name).trim()).slice(0, 30).map((p) => ({ id: str(p.id), name: str(p.name), trigger: text(p.trigger), sign: text(p.sign),
+    moves: texts(p.moves, 3), need: text(p.need), cost: text(p.cost), tries: arr(p.tries).map(text).filter((x) => x.trim()).slice(0, 2), people: p.people === true }));
+  if (out.patterns.some((p) => p.id === raw.focus)) out.focus = raw.focus;
   for (const t of Object.values(raw.templates || {})) {
     if (!t || !str(t.name).trim()) continue;
     out.templates[tplKey(str(t.name))] = { ...base(t), uses: int(t.uses, 0, 1e6, 1),
@@ -155,10 +184,17 @@ export function sanitize(raw) {
     day.quiet = !!d.quiet; day.reviewed = !!d.reviewed;
     day.signs = arr(d.signs).filter((s) => SIGNS.includes(s));
     day.dismissed = arr(d.dismissed).map(str);
+    if (d.intent && typeof d.intent === 'object') day.intent = { pattern: str(d.intent.pattern), when: str(d.intent.when), use: int(d.intent.use, 0, 1, 0) };
+    if (d.reflect && typeof d.reflect === 'object') {
+      const r = d.reflect;
+      day.reflect = { pattern: str(r.pattern), facts: arr(r.facts).filter((x) => FACTS.includes(x)), where: texts(r.where, 40), kinds: arr(r.kinds).filter((x) => FRICTION.includes(x)), came: one(r.came, ['yes', 'no', 'unsure']),
+        saw: text(r.saw), about: one(r.about, ['yes', 'no', 'unsure']), did: texts(r.did, 8), next: text(r.next), note: text(r.note), done: r.done === true };
+    }
     day.items = arr(d.items).filter((i) => i && time(i.start) && time(i.end) && i.start < i.end && str(i.name).trim()).map((i) => {
       const it = { id: str(i.id), ...base(i), start: i.start, end: i.end };
       if ([-1, 0, 1].includes(i.felt)) it.felt = i.felt;
       if (['resting', 'done', 'skipped'].includes(i.status)) it.status = i.status;
+      if (i.back === true) it.back = true;
       return it;
     });
     out.days[k] = day;
