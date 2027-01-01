@@ -54,7 +54,7 @@ test('prompts and breaks reach the device once and give nothing private away', a
 test('assistants see nothing private unless sharing is on', async () => {
   const plan = planStore(openDb(':memory:')); plan.change(() => seeded(today));
   const open = async () => { const c = new Client({ name: 't', version: '1' }), [x, y] = InMemoryTransport.createLinkedPair(); await buildMcp(plan, 'Europe/London').connect(x); await c.connect(y); return c; };
-  let c = await open(), tools = (await c.listTools()).tools.map((t) => t.name); assert.ok(!tools.includes('get_reflections'));
+  const c = await open(), off = await c.callTool({ name: 'get_reflections', arguments: {} }); assert.ok(off.isError); assert.match(JSON.stringify(off), /turned off/);
   const answers = [await c.callTool({ name: 'get_day', arguments: {} }), await c.callTool({ name: 'get_week', arguments: {} }), await c.callTool({ name: 'review_day', arguments: { finished: true } }), await c.callTool({ name: 'undo_last_save', arguments: {} })];
   assert.ok(!/SECRET|Saying yes|Go slowly|favour/.test(JSON.stringify(answers))); assert.equal(plan.read().state.days[today].reflect.saw, 'SECRETSAW');
   plan.change((s) => { s.share = true; return s; });

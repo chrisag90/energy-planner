@@ -26,7 +26,7 @@ The connector address is `PUBLIC_URL` followed by `/mcp`. Changing the password 
 ## Where things are
 - `app/logic.js`: energy rules, shared by the app and the server. The starting numbers are first guesses.
 - `app/sync.js`: splits the plan into pieces so edits from two places are both kept.
-- `server/mcp.js`: what an agent can see and do, and how it is asked to behave.
+- `server/mcp.js`: what an agent can see and do, and how it is asked to behave. It covers everything in the app except sharing, sign-in, notifications on a device, backups and deleting everything. Goals, patterns and evening notes refuse to open or change while sharing is off.
 - `server/notify.js`: sends the daily prompts, planned rests and the end of a short break to each device that turned notifications on. Prompts never say what someone is working on. Its keys are in the database, so a restored backup keeps working.
 - `server/auth.js`: the password, sessions and sign-in for Claude and Gemini.
 

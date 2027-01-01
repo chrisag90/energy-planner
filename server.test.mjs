@@ -99,7 +99,7 @@ test('Gemini can connect, and other Google services cannot', async () => {
   for (let i = 0; i < 2; i++) {
     const r = await (await form('/token', { grant_type: 'refresh_token', refresh_token: t.refresh_token }, basic(client_secret))).json();
     assert.equal(r.refresh_token, t.refresh_token);
-    const { c } = await agent(r.access_token); assert.equal((await c.listTools()).tools.length, 8); await c.close();
+    const { c } = await agent(r.access_token); assert.equal((await c.listTools()).tools.length, 22); await c.close();
   }
   assert.equal((await form('/revoke', { token: t.refresh_token }, basic(client_secret))).status, 200);
   assert.equal((await form('/token', { grant_type: 'refresh_token', refresh_token: t.refresh_token }, basic(client_secret))).status, 400);
@@ -123,7 +123,7 @@ test('connecting needs the password, and each code works once', async () => {
 });
 test('plan a day by chat, and see it on the phone', async () => {
   const { tokens } = await connect(), { c, call } = await agent(tokens.access_token), date = L.shift(today(), 1);
-  assert.equal((await c.listTools()).tools.length, 8); assert.match(c.getInstructions(), /believe them/);
+  assert.equal((await c.listTools()).tools.length, 22); assert.match(c.getInstructions(), /believe them/);
   assert.equal((await call('check_in', { sleep: 'badly', yesterday: 'normal', noise_and_light: 'fine', eaten_and_drunk: 'both' })).starts_with, 16);
   const add = [{ name: 'Dentist', start: '11:00', end: '12:00', points: 5, extras: ['Noise or light'] }, { name: 'Call', start: '14:00', end: '15:30', points: 4 }];
   const look = await call('preview_plan', { date, add });
