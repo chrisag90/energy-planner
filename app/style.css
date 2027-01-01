@@ -90,3 +90,18 @@ label.f.row input{width:130px}
 .track i{position:absolute;top:0;height:26px;border-radius:6px}
 #say{position:fixed;pointer-events:none;left:0;right:0;top:calc(12px + env(safe-area-inset-top));margin:0 auto;width:max-content;max-width:calc(100% - 32px);border-radius:14px;background:var(--ink);color:var(--bg)}
 #say:not(:empty){padding:12px 18px}
+/* Goals */
+.tabs button{min-height:44px;background:transparent;font-size:16px}
+.tabs [aria-current]{background:var(--card);border-color:var(--ink);font-weight:700}
+.wrap{overflow-wrap:anywhere;white-space:pre-wrap}
+.prog{display:flex;align-items:center;gap:10px;text-decoration:none}
+.dots{display:flex;gap:4px}
+.dot{display:inline-flex;align-items:center;justify-content:center;width:14px;height:14px;flex:none;border-radius:50%;border:2px solid var(--hair);font-style:normal}
+.dot.yes{background:var(--river);border-color:var(--river);color:#fff}
+.dot.bit{background:var(--rest);border-color:var(--river)}
+.dot.no{border-color:var(--line);border-style:dashed}
+.month{display:grid;grid-template-columns:repeat(7,1fr);gap:8px;justify-items:center}
+.month .dot{width:38px;height:38px;font-size:15px}
+.month small{font-size:14px;color:var(--soft)}
+.key{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.key .dot:not(:first-child){margin-left:10px}

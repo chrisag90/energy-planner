@@ -10,6 +10,7 @@ export const SIGNS = ['Noise felt too much', 'Skipped a meal', 'Shorter replies'
 export const FACTS = ['Cancelled something', "Couldn't start something", 'Stayed up late', 'Rushed or ran late', 'Hid away for a while', 'Something went well'];
 export const FRICTION = ['Starting', 'Switching', 'People', 'Noise or light', 'Change of plan', 'Too much at once'];
 export const USED = 'Used my plan', ELSE = 'Something else';
+export const MARKS = ['yes', 'bit', 'no'];
 export const PROMPTS = { morning: '08:00', evening: '20:30' };
 export const HEAVY = 0.85;
 const REST_AFTER_POINTS = 6, REST_AFTER_MINS = 120, MIN_GAP = 15, THIN = 0.2;
@@ -22,8 +23,8 @@ export const keyDate = (k) => { const [y, m, d] = k.split('-').map(Number); retu
 export const shift = (k, n) => { const d = keyDate(k); d.setDate(d.getDate() + n); return dateKey(d); };
 export const tplKey = (name) => name.trim().toLowerCase();
 
-export const newState = () => ({ v: 1, usual: 20, templates: {}, days: {}, later: [], patterns: [], focus: '', prompts: { ...PROMPTS }, share: false });
-export const newDay = () => ({ check: null, quiet: false, items: [], signs: [], dismissed: [], reviewed: false, intent: null, reflect: null });
+export const newState = () => ({ v: 1, usual: 20, templates: {}, days: {}, later: [], patterns: [], goals: [], focus: '', prompts: { ...PROMPTS }, share: false });
+export const newDay = () => ({ check: null, quiet: false, items: [], signs: [], dismissed: [], reviewed: false, intent: null, reflect: null, marks: [] });
 // The evening look back. `came` is whether the pattern being worked on showed up.
 export const newReflect = (pattern = '') => ({ pattern, facts: [], where: [], kinds: [], came: '', saw: '', about: '', did: [], next: '', note: '', done: false });
 export const focusOf = (state) => state.patterns.find((p) => p.id === state.focus) || null;
@@ -125,6 +126,22 @@ export function lastNote(state, today) {
   return null;
 }
 
+// Goals are things to do more of. `aim` is how many days in seven would feel right; only a "yes" counts towards it.
+export const activeGoals = (state) => state.goals.filter((g) => !g.paused);
+export const markOf = (state, key, goal) => state.days[key]?.marks.find((m) => m.goal === goal) || { goal, mark: '', note: '' };
+export const unmarked = (state, key) => activeGoals(state).filter((g) => !markOf(state, key, g.id).mark).length;
+export function setMark(state, key, goal, change) {
+  const day = state.days[key] || (state.days[key] = newDay()), next = { ...markOf(state, key, goal), ...change }, at = day.marks.findIndex((m) => m.goal === goal);
+  if (!next.mark && !next.note) day.marks = day.marks.filter((m) => m.goal !== goal);
+  else if (at < 0) day.marks.push(next); else day.marks[at] = next;
+}
+export function goalDays(state, goal, today, n = 7) {
+  const days = [];
+  for (let i = n - 1; i >= 0; i--) { const key = shift(today, -i), { mark, note } = markOf(state, key, goal); days.push({ key, mark, note }); }
+  return days;
+}
+export const countMarks = (days) => Object.fromEntries(MARKS.map((m) => [m, days.filter((d) => d.mark === m).length]));
+
 // Edits shared by the app and the server. They change `state` in place.
 export const usualRest = (state) => Object.values(state.templates).filter((t) => t.kind === 'rest').sort((a, b) => b.uses - a.uses)[0]
   || { name: 'Quiet rest', kind: 'rest', base: 2, extras: [] };
@@ -171,6 +188,9 @@ export function sanitize(raw) {
   for (const k of Object.keys(PROMPTS)) { const v = raw.prompts?.[k]; if (v === '' || time(v)) out.prompts[k] = v; }
   out.patterns = arr(raw.patterns).filter((p) => p && str(p.id) && str(p.name).trim()).slice(0, 30).map((p) => ({ id: str(p.id), name: str(p.name), trigger: text(p.trigger), sign: text(p.sign),
     moves: texts(p.moves, 3), need: text(p.need), cost: text(p.cost), tries: arr(p.tries).map(text).filter((x) => x.trim()).slice(0, 2), people: p.people === true }));
+  const ids = new Set();
+  out.goals = arr(raw.goals).filter((g) => g && str(g.id) && str(g.name).trim() && !ids.has(str(g.id)) && ids.add(str(g.id))).slice(0, 30)
+    .map((g) => ({ id: str(g.id), name: str(g.name), good: text(g.good), why: text(g.why), aim: int(g.aim, 1, 7, 7), paused: g.paused === true }));
   if (out.patterns.some((p) => p.id === raw.focus)) out.focus = raw.focus;
   for (const t of Object.values(raw.templates || {})) {
     if (!t || !str(t.name).trim()) continue;
@@ -189,6 +209,12 @@ export function sanitize(raw) {
       const r = d.reflect;
       day.reflect = { pattern: str(r.pattern), facts: arr(r.facts).filter((x) => FACTS.includes(x)), where: texts(r.where, 40), kinds: arr(r.kinds).filter((x) => FRICTION.includes(x)), came: one(r.came, ['yes', 'no', 'unsure']),
         saw: text(r.saw), about: one(r.about, ['yes', 'no', 'unsure']), did: texts(r.did, 8), next: text(r.next), note: text(r.note), done: r.done === true };
+    }
+    // Check-ins for a goal that has been removed go with it.
+    const seen = new Set();
+    for (const m of arr(d.marks)) {
+      const goal = str(m?.goal), mark = one(m?.mark, MARKS), note = text(m?.note);
+      if ((mark || note) && !seen.has(goal) && out.goals.some((g) => g.id === goal)) { seen.add(goal); day.marks.push({ goal, mark, note }); }
     }
     day.items = arr(d.items).filter((i) => i && time(i.start) && time(i.end) && i.start < i.end && str(i.name).trim()).map((i) => {
       const it = { id: str(i.id), ...base(i), start: i.start, end: i.end };

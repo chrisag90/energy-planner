@@ -8,10 +8,12 @@ const EMPTY = newDay();
 export function flatten(state) {
   const out = new Map([['usual', state.usual], ['focus', state.focus], ['share', state.share], ['prompts', state.prompts]]);
   for (const p of state.patterns) out.set('p|' + p.id, p);
+  for (const g of state.goals) out.set('g|' + g.id, g);
   for (const [k, t] of Object.entries(state.templates)) out.set('t|' + k, t);
   for (const l of state.later) out.set('l|' + l.id, l);
   for (const [k, d] of Object.entries(state.days)) {
     for (const p of PARTS) if (!same(d[p], EMPTY[p])) out.set(`d|${k}|${p}`, d[p]);
+    for (const m of d.marks) out.set(`m|${k}|${m.goal}`, m);
     for (const i of d.items) out.set(`i|${k}|${i.id}`, i);
   }
   return out;
@@ -24,6 +26,8 @@ function build(flat) {
     const [type, a, b] = key.split('|');
     if (['usual', 'focus', 'share', 'prompts'].includes(key)) raw[key] = v;
     else if (type === 'p') raw.patterns.push(v);
+    else if (type === 'g') raw.goals.push(v);
+    else if (type === 'm') day(a).marks.push(v);
     else if (type === 't') raw.templates.push(v);
     else if (type === 'l') raw.later.push(v);
     else if (type === 'd' && PARTS.includes(b)) day(a)[b] = v;

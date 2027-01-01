@@ -1,13 +1,13 @@
 # Energy planner
 
-A personal planner for working on one unhelpful pattern at a time, with a morning prompt, an evening look back, and a day plan that tracks energy points and builds in rest. Patterns and evening notes are hidden from assistants unless sharing is turned on in Settings. The app is plain HTML, CSS and JavaScript, no build step. It runs in two ways:
+A personal planner for the goals you set yourself, with a quick daily check-in against each. It also helps with one unhelpful pattern at a time, with a morning prompt, an evening look back, and a day plan that tracks energy points and builds in rest. Goals, patterns and evening notes are hidden from assistants unless sharing is turned on in Settings. The app is plain HTML, CSS and JavaScript, no build step. It runs in two ways:
 
 - **On its own**, as static files. Data stays in the browser on each device. Pushing to `main` runs the tests and publishes `app` to https://chrisag90.github.io/energy-planner/
 - **With its server**, which adds a sign-in, syncing between devices and an MCP connector, so Claude or Gemini can help plan a day. It also sends rest reminders and the morning and evening prompts when the app is closed; on an iPhone or iPad, only once it's on the home screen.
 
 ## Commands
 - `npm install`, then `npm run set-password`, then `npm start` runs the server at http://localhost:4180
-- `npm test` checks the energy rules, syncing, sign-in and the MCP tools
+- `npm test` checks the energy rules, goals, syncing, sign-in and the MCP tools
 - `npm run static` serves the app without the server at http://localhost:4173
 
 ## Server settings

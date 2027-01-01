@@ -15,8 +15,9 @@ let sync = {}, S = load(), broken = false;
 let server = false, signedIn = false, busy = false, again = false, trouble = '', agents = 0, pushKey = '', alerts = 'none';
 let seen = today(), cur = seen, view = '', form = null, checks = [], keep = null, picks = null, wipe = false, sayTimer;
 let plan = null, pf = null, evStep = 0, evKey = '', dropping = false;
+let goalId = '', gf = null, gBack = false, noting = '';
 // Screens with typing in them are never redrawn by syncing.
-const typing = () => ['form', 'pattern', 'evening'].includes(view);
+const typing = () => ['form', 'pattern', 'evening', 'goalform'].includes(view) || (view === 'goals' && !!noting);
 
 function load() {
   let raw = null;
@@ -100,14 +101,14 @@ function say(text) { sayBox.textContent = text; clearTimeout(sayTimer); sayTimer
 function go(v) { if (location.hash === '#' + v) render(); else location.hash = v; }
 
 // Drawing pieces
-const btn = (act, label, { v = '', cls = '', on, aria } = {}) =>
-  `<button type="button" data-act="${act}" data-v="${esc(v)}" class="${cls}"${on === undefined ? '' : ` aria-pressed="${on}"`}${aria ? ` aria-label="${esc(aria)}"` : ''}>${label}</button>`;
+const btn = (act, label, { v = '', cls = '', on, aria, here } = {}) =>
+  `<button type="button" data-act="${act}" data-v="${esc(v)}" class="${cls}"${on === undefined ? '' : ` aria-pressed="${on}"`}${here ? ' aria-current="page"' : ''}${aria ? ` aria-label="${esc(aria)}"` : ''}>${label}</button>`;
 const head = (title, link = '') => `<div class="bar"><h1 tabindex="-1">${title}</h1>${link}</div>`;
 const back = btn('go', 'Back', { v: 'today', cls: 'link' });
 const choices = (act, list, chosen, cls = 'two') => `<div class="${cls}">${list.map(([v, label]) => btn(act, esc(label), { v, on: [].concat(chosen).includes(v) })).join('')}</div>`;
 const same = (list) => list.map((x) => [x, x]);
 const ask = (title, body, hint = '') => `<div class="stack" role="group" aria-label="${esc(title)}"><div><h2>${title}</h2>${hint && `<p class="soft">${hint}</p>`}</div>${body}</div>`;
-const write = (attr, key, label, value, { hint = '', rows = 2, max = 500 } = {}) => `<label class="f"><span>${label}${hint && `<small class="soft">${hint}</small>`}</span>${rows ? `<textarea id="${attr}-${key}" data-${attr}="${key}" rows="${rows}" maxlength="${max}">${esc(value)}</textarea>` : `<input id="${attr}-${key}" data-${attr}="${key}" maxlength="${max}" autocomplete="off" value="${esc(value)}">`}</label>`;
+const write = (attr, key, label, value, { hint = '', rows = 2, max = 500 } = {}) => `<label class="f"><span>${label}${hint && `<small class="soft">${hint}</small>`}</span>${rows ? `<textarea id="${attr}-${esc(key)}" data-${attr}="${esc(key)}" rows="${rows}" maxlength="${max}">${esc(value)}</textarea>` : `<input id="${attr}-${key}" data-${attr}="${key}" maxlength="${max}" autocomplete="off" value="${esc(value)}">`}</label>`;
 
 // What the person is working on, kept at the top of today.
 function focusCard() {
@@ -119,11 +120,61 @@ function focusCard() {
     ${look}<div class="row">${btn('go', "It's happening now", { v: 'moment' })}${line ? '' : btn('go', 'Get ready for today', { v: 'morning' })}${btn('go', 'Change', { v: 'patterns' })}</div></div>`;
 }
 
+// The two halves of the app. The number is how many goals have no answer yet.
+function tabs(at) {
+  const n = L.unmarked(S, lookDay());
+  return `<nav class="two tabs">${btn('go', 'Day plan', { v: 'today', here: at === 'plan' })}${btn('go', n ? `Goals, ${n} to check` : 'Goals', { v: 'goals', here: at === 'goals' })}</nav>`;
+}
+const MARK = { yes: 'Yes', bit: 'A bit', no: 'No' };
+const shortDate = (k) => L.keyDate(k).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit' });
+const dot = (d, label = '') => `<i class="dot ${d.mark}">${label}</i>`;
+function goalRows(key, open = true) {
+  return `<div>${L.activeGoals(S).map((g) => {
+    const m = L.markOf(S, key, g.id), id = key + '|' + g.id, days = L.goalDays(S, g.id, key), n = L.countMarks(days);
+    return `<div class="q" role="group" aria-label="${esc(g.name)}"><div><h2>${esc(g.name)}</h2>${g.good ? `<p class="soft">${esc(g.good)}</p>` : ''}</div>
+      <div class="three">${L.MARKS.map((x) => btn('mark', MARK[x], { v: `${key}|${x}|${g.id}`, on: m.mark === x })).join('')}</div>
+      ${noting === id ? write('note', id, 'Anything to add?', m.note) : `${m.note ? `<p class="wrap">${esc(m.note)}</p>` : ''}`}
+      <div class="bar">${noting === id ? btn('noted', 'Done', { cls: 'link', aria: `Close the note for ${g.name}` }) : btn('note', m.note ? 'Change note' : 'Add a note', { v: id, cls: 'link', aria: `${m.note ? 'Change' : 'Add'} a note for ${g.name}` })}
+      ${open ? btn('openg', `<span class="dots" aria-hidden="true">${days.map((d) => dot(d)).join('')}</span><span>${n.yes}, aim ${g.aim}</span>`, { v: g.id, cls: 'link prog', aria: `${g.name}: yes on ${n.yes} of the last seven days, aiming for ${g.aim}. See progress` }) : ''}</div></div>`;
+  }).join('')}</div>`;
+}
+
 const views = {
+  goals() {
+    const now = lookDay(), key = L.shift(now, gBack ? -1 : 0), live = L.activeGoals(S), resting = S.goals.filter((g) => g.paused);
+    if (!S.goals.length) return tabs('goals') + `<h1 tabindex="-1">What do you want more of?</h1><p>Add the things you're working on in yourself. Each day you can answer yes, a bit or no for each one, with a note if you want to say more.</p><div class="end">${btn('newg', 'Add a goal', { cls: 'main' })}</div>`;
+    return tabs('goals') + head(key === today() ? 'How is today going?' : `How did ${dayName(key)} go?`, btn('gday', gBack ? 'Back' : 'Do ' + dayName(L.shift(now, -1)), { v: gBack ? '' : 'back', cls: 'link', aria: gBack ? 'Back to the latest day' : `Check in for ${dayName(L.shift(now, -1))}` }))
+      + (live.length ? goalRows(key) + '<p class="soft">The dots are the last seven days, and the number is how many were a yes. Tap them to see more.</p>' : '<p>All your goals are paused.</p>')
+      + (resting.length ? `<div class="stack"><h2>Paused</h2>${resting.map((g) => btn('openg', esc(g.name), { v: g.id })).join('')}</div>` : '')
+      + `<div class="end">${btn('newg', 'Add a goal', { cls: 'outline' })}</div>`;
+  },
+
+  goal() {
+    const g = S.goals.find((x) => x.id === goalId), now = lookDay(), n = L.countMarks(L.goalDays(S, g.id, now)), at = (L.keyDate(now).getDay() + 6) % 7;
+    const days = L.goalDays(S, g.id, now, 22 + at), all = L.countMarks(days), notes = Object.keys(S.days).sort().reverse().map((key) => ({ key, ...L.markOf(S, key, g.id) })).filter((d) => d.note).slice(0, 20);
+    return head(esc(g.name), btn('go', 'Back', { v: 'goals', cls: 'link' })) + (g.good || g.why ? `<div class="stack">${g.good ? `<p>${esc(g.good)}</p>` : ''}${g.why ? `<p class="soft">${esc(g.why)}</p>` : ''}</div>` : '')
+      + `<div class="points"><b>${n.yes}</b><p>${n.yes === 1 ? 'day' : 'days'} with a yes in the last seven.<br>You're aiming for ${g.aim === 7 ? 'every day' : g.aim}.</p></div>
+      <div class="stack"><h2>This week and the three before</h2><div class="month" role="img" aria-label="Yes on ${all.yes} days, a bit on ${all.bit}, no on ${all.no}">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((x) => `<small>${x}</small>`).join('')}${days.map((d) => dot(d, +d.key.slice(8))).join('')}</div>
+      <p class="soft key">${dot({ mark: 'yes' })} Yes, ${all.yes} ${dot({ mark: 'bit' })} A bit, ${all.bit} ${dot({ mark: 'no' })} No, ${all.no}</p></div>`
+      + (notes.length ? `<div class="stack"><h2>Your notes</h2>${notes.map((d) => `<div><p class="soft">${dayName(d.key, 'short')} ${shortDate(d.key)}${d.mark ? ', ' + MARK[d.mark].toLowerCase() : ''}</p><p class="wrap">${esc(d.note)}</p></div>`).join('')}</div>` : '')
+      + `<div class="end"><div class="two">${btn('editg', 'Change it', { v: g.id })}${btn('pauseg', g.paused ? 'Start again' : 'Pause it', { v: g.id })}</div></div>`;
+  },
+
+  goalform() {
+    const f = gf, old = S.goals.some((g) => g.id === f.id);
+    return head(old ? 'Change this goal' : 'Add a goal', btn('go', 'Cancel', { v: 'goals', cls: 'link' }))
+      + write('gf', 'name', 'What do you want to do or be more of?', f.name, { rows: 0, max: 80 })
+      + write('gf', 'good', 'What would count as a yes?', f.good, { hint: 'Optional. Something you could point to makes it quicker to answer.' })
+      + write('gf', 'why', 'Why does it matter to you?', f.why, { hint: 'Optional.' })
+      + `<div class="bar"><div><h2>Days a week</h2><p class="soft">${f.aim === 7 ? 'Every day.' : 'You can still check in every day.'}</p></div><div class="step">${btn('aim', '−', { v: -1, aria: 'One day fewer' })}<b>${f.aim}</b>${btn('aim', '+', { v: 1, aria: 'One day more' })}</div></div>
+      <div class="end">${f.err ? `<p class="err" role="alert">${f.err}</p>` : ''}${btn('saveg', 'Save', { cls: 'main' })}
+      ${!old ? '' : dropping ? `<p class="err">This deletes the goal and all its check-ins. Pausing keeps them.</p><div class="two">${btn('dropg', 'Delete it')}${btn('askdrop', 'Keep it', { cls: 'main' })}</div>` : btn('askdrop', 'Delete this goal', { v: 'yes', cls: 'link' })}</div>`;
+  },
+
   checkin() {
     const y = L.ratio(S, L.shift(today(), -1));
     picks = picks || S.days[today()]?.check || { sleep: 1, yesterday: y === null ? 1 : y >= L.HEAVY ? 2 : y < 0.4 ? 0 : 1, noise: 0, food: 0 };
-    return head(new Date().getHours() < 12 ? 'Good morning' : 'Check in') + `<p class="soft">Four taps to set today's points.</p>`
+    return tabs('plan') + head(new Date().getHours() < 12 ? 'Good morning' : 'Check in') + `<p class="soft">Four taps to set today's points.</p>`
       + L.QUESTIONS.map((q) => `<div class="stack" role="group" aria-label="${esc(q.text)}"><h2>${q.text}</h2><div class="three">${q.options.map((o, i) => btn('pick', o[0], { v: q.id + ':' + i, on: picks[q.id] === i })).join('')}</div></div>`).join('')
       + `<div class="end"><div class="points"><b>${L.budgetFrom(picks, S.usual)}</b><p>points for today.<br>A usual day is ${S.usual}.</p></div>
       <div class="two">${btn('checked', 'Plan my day', { cls: 'main' })}${btn('checked', 'Quiet day', { v: 'quiet', cls: 'outline' })}</div></div>`;
@@ -155,8 +206,9 @@ const views = {
   evening() {
     evKey = evKey || lookDay();
     const d = S.days[evKey] || L.newDay(), r = d.reflect || L.newReflect(S.focus), p = S.patterns.find((x) => x.id === (r.pattern || (r.done ? '' : S.focus)));
-    const steps = ['facts', 'friction', ...(p ? ['pattern'] : []), 'note'], n = Math.min(evStep, steps.length - 1), step = steps[n];
+    const steps = [...(L.activeGoals(S).length ? ['goals'] : []), 'facts', 'friction', ...(p ? ['pattern'] : []), 'note'], n = Math.min(evStep, steps.length - 1), step = steps[n];
     const body = {
+      goals: () => goalRows(evKey, false),
       facts: () => ask('What happened?', choices('sign', same(L.SIGNS), d.signs) + choices('fact', same(L.FACTS), r.facts), "Only things that happened. You don't need to know how you felt."),
       friction: () => ask('What was the friction about?', choices('kinds', same(L.FRICTION), r.kinds), 'Leave this empty if there was none.')
         + (r.kinds.length ? ask('Where in the day?', choices('where', same([...new Set([...L.sorted(d.items).filter((i) => i.kind === 'do').map((i) => i.name), 'Morning', 'Afternoon', 'Evening', ...r.where])]), r.where)) : ''),
@@ -167,7 +219,7 @@ const views = {
       note: () => write('ev', 'note', "One line for tomorrow's you", r.note, { hint: 'It shows in the morning. You can leave it empty.', rows: 3 })
         + (d.items.some((i) => i.kind === 'do') && evKey === today() ? btn('go', 'Score what today cost in points', { v: 'review', cls: 'link' }) : ''),
     }[step]();
-    return `<div class="bar"><span class="soft">${dayName(evKey)}, ${n + 1} of ${steps.length}</span>${back}</div>` + (step === 'facts' ? `<h1 tabindex="-1">Look back on ${evKey === today() ? 'today' : dayName(evKey)}</h1>` : '<h1 tabindex="-1" class="gone">Look back</h1>') + body
+    return `<div class="bar"><span class="soft">${dayName(evKey)}, ${n + 1} of ${steps.length}</span>${back}</div>` + (n === 0 ? `<h1 tabindex="-1">Look back on ${evKey === today() ? 'today' : dayName(evKey)}</h1>` : '<h1 tabindex="-1" class="gone">Look back</h1>') + body
       + `<div class="end">${step === 'note' ? btn('enough', 'Finish', { cls: 'main' }) : btn('step', 'Next', { v: n + 1, cls: 'main' })}<div class="bar">${n ? btn('step', 'Previous', { v: n - 1, cls: 'link' }) : '<span></span>'}${step === 'note' ? '' : btn('enough', "That's enough for tonight", { cls: 'link' })}</div></div>`;
   },
 
@@ -207,7 +259,7 @@ const views = {
   today() {
     const d = day(), isToday = cur === today(), now = clock(), budget = L.budgetOf(S, cur);
     const other = isToday ? btn('day', 'Plan tomorrow', { v: L.shift(today(), 1), cls: 'link' }) : btn('day', 'Back to today', { v: today(), cls: 'link' });
-    const top = `<div class="bar"><span>${isToday ? dayName(cur) : 'Tomorrow, ' + dayName(cur)}</span>${other}</div>` + (isToday ? focusCard() : '');
+    const top = tabs('plan') + `<div class="bar"><span>${isToday ? dayName(cur) : 'Tomorrow, ' + dayName(cur)}</span>${other}</div>` + (isToday ? focusCard() : '');
     const foot = `<div class="end"><div class="two">${btn('new', 'Add activity', { cls: 'main' })}${isToday ? btn('look', 'Look back', { cls: 'outline' }) : btn('go', 'Quiet day', { v: 'quiet', cls: 'outline' })}</div>
       ${isToday ? btn('go', 'Something came up, or I need a break', { v: 'quick' }) : ''}
       <div class="bar">${btn('go', 'Last seven days', { v: 'week', cls: 'link' })}${isToday ? btn('go', 'Check-in', { v: 'checkin', cls: 'link' }) : ''}${btn('go', 'Settings', { v: 'settings', cls: 'link' })}</div></div>`;
@@ -314,10 +366,10 @@ const views = {
       <div class="stack"><h2>Your data</h2><p class="soft">${server ? (!signedIn ? 'Signed out. Changes are staying on this device.' : trouble || 'Saved on your server, with a copy on this device.') : 'Everything stays in this browser on this device. Clearing browser data deletes it, so save a backup now and then.'}</p>
       ${btn('export', 'Save a backup')}<label class="file">Restore a backup<input type="file" accept="application/json,.json" data-file></label>${server && signedIn ? btn('signout', 'Sign out on this device') : ''}</div>
       ${server && signedIn ? `<div class="stack"><h2>AI assistants</h2><p class="soft">${agents ? 'Connected. Claude or Gemini can read and change your plan.' : 'Not connected.'}</p>
-      <p class="soft">${S.share ? 'They can also read your patterns and evening notes.' : "They can't see your patterns or evening notes."}</p>${btn('share', S.share ? 'Stop sharing my notes' : 'Let assistants read my notes')}${agents ? btn('unlink', 'Disconnect assistants') : ''}</div>` : ''}
+      <p class="soft">${S.share ? 'They can also read your goals, patterns and evening notes.' : "They can't see your goals, patterns or evening notes."}</p>${btn('share', S.share ? 'Stop sharing my notes' : 'Let assistants read my notes')}${agents ? btn('unlink', 'Disconnect assistants') : ''}</div>` : ''}
       <div class="stack"><h2>Daily prompts</h2>${[['morning', 'Morning'], ['evening', 'Evening']].map(([k, t]) => S.prompts[k] ? `<div class="bar"><label class="f row">${t}<input id="p-${k}" type="time" data-prompt="${k}" value="${S.prompts[k]}"></label>${btn('prompt', 'Turn off', { v: k, cls: 'link', aria: `Turn off the ${k} prompt` })}</div>` : `<div class="bar"><b>${t}</b>${btn('prompt', 'Turn on', { v: k, cls: 'link', aria: `Turn on the ${k} prompt` })}</div>`).join('')}</div>
       <div class="stack"><h2>Notifications</h2>${alertsBox()}</div>
-      <div class="end">${wipe ? `<p class="err">This deletes every day, saved activity, pattern and note. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
+      <div class="end">${wipe ? `<p class="err">This deletes every day, saved activity, goal, pattern and note. It can't be undone.</p><div class="two">${btn('wipe', 'Delete it all')}${btn('unwipe', 'Keep it', { cls: 'main' })}</div>` : btn('askwipe', 'Delete everything', { cls: 'link' })}</div>`;
   },
 };
 
@@ -375,7 +427,7 @@ const sendLater = (it) => L.sendLater(S, cur, it, uid());
 const came = (used) => { evKey = lookDay(); const r = reflect(); r.pattern = S.focus; r.came = 'yes'; r.done = false; if (used && !r.did.includes(L.USED)) r.did.push(L.USED); evKey = ''; };
 
 const acts = {
-  go: (v) => { if (view === 'week' && v === 'quiet') cur = today(); keep = null; picks = null; wipe = false; plan = null; dropping = false; if (v !== 'review') evKey = ''; go(v); },
+  go: (v) => { if (view === 'week' && v === 'quiet') cur = today(); keep = null; picks = null; wipe = false; plan = null; dropping = false; gBack = false; noting = ''; if (v !== 'review') evKey = ''; go(v); },
   day: (v) => { cur = v; go('today'); },
   tomorrow: (v) => { cur = L.shift(today(), 1); keep = null; go(v); },
   pick: (v) => { const [q, i] = v.split(':'); picks = { ...picks, [q]: +i }; render(); },
@@ -438,6 +490,25 @@ const acts = {
     if (at < 0) { S.patterns.push(p); S.focus = p.id; day(today()).intent = null; } else S.patterns[at] = p;
     save(); go(at < 0 ? 'morning' : 'patterns');
   },
+  // The day comes first and the goal last, so an id can hold any character.
+  mark: (v) => { const key = v.slice(0, 10), [mark] = v.slice(11).split('|'), id = v.slice(12 + mark.length); L.setMark(S, key, id, { mark: L.markOf(S, key, id).mark === mark ? '' : mark }); save(); render(); },
+  note: (v) => { noting = v; render(); document.getElementById('note-' + v)?.focus(); },
+  noted: () => { noting = ''; save(); render(); },
+  gday: (v) => { gBack = !!v; noting = ''; render(); },
+  openg: (v) => { goalId = v; noting = ''; go('goal'); },
+  newg: () => { gf = { id: uid(), name: '', good: '', why: '', aim: 7, paused: false }; dropping = false; go('goalform'); },
+  editg: (v) => { gf = { ...S.goals.find((g) => g.id === v) }; dropping = false; go('goalform'); },
+  aim: (v) => { gf.aim = Math.max(1, Math.min(7, gf.aim + +v)); render(); },
+  saveg: () => {
+    const { err, ...g } = gf; g.name = g.name.trim(); g.good = g.good.trim(); g.why = g.why.trim();
+    const at = S.goals.findIndex((x) => x.id === g.id);
+    gf.err = !g.name ? 'Say what you want more of.' : at < 0 && S.goals.length >= 30 ? 'You have 30 goals already. Delete one first.' : '';
+    if (gf.err) return render();
+    if (at < 0) S.goals.push(g); else S.goals[at] = g;
+    save(); go('goals');
+  },
+  pauseg: (v) => { const g = S.goals.find((x) => x.id === v); g.paused = !g.paused; save(); say(g.paused ? 'Paused. Your check-ins are kept' : 'Back on your list'); go('goals'); },
+  dropg: () => { S.goals = S.goals.filter((g) => g.id !== gf.id); S = L.sanitize(S); dropping = false; save(); say('Goal deleted'); go('goals'); },
   askdrop: (v) => { dropping = !!v; render(); },
   dropp: () => { S.patterns = S.patterns.filter((p) => p.id !== pf.id); if (S.focus === pf.id) S.focus = ''; dropping = false; save(); say('Pattern removed'); go('patterns'); },
   share: () => { S.share = !S.share; save(); render(); },
@@ -483,11 +554,13 @@ function render() {
   if (server && !signedIn && !sync.base) v = 'signin';
   if (v === 'form' && !form) v = 'today';
   if (v === 'pattern' && !pf) v = 'patterns';
+  if (v === 'goalform' && !gf) v = 'goals';
+  if (v === 'goal' && !S.goals.some((g) => g.id === goalId)) v = 'goals';
   if (v === 'moment' && !L.focusOf(S)) v = 'today';
   if (v === 'morning') { cur = today(); if (!S.days[cur]?.check) v = 'checkin'; else if (!L.focusOf(S)) v = 'patterns'; }
   if (v === 'rest' && !restNow()) v = 'today';
   if (v === 'today' && cur === today()) { if (restNow()) v = 'rest'; else if (!S.days[cur]?.check) v = 'checkin'; }
-  const moved = v !== view, el = document.activeElement, focus = !moved && el && (el.id ? '#' + el.id : el.dataset?.act ? `[data-act="${el.dataset.act}"][data-v="${CSS.escape(el.dataset.v)}"]` : null);
+  const moved = v !== view, el = document.activeElement, focus = !moved && el && (el.id ? '#' + CSS.escape(el.id) : el.dataset?.act ? `[data-act="${el.dataset.act}"][data-v="${CSS.escape(el.dataset.v)}"]` : null);
   view = v;
   document.body.classList.toggle('calm', v === 'rest' || v === 'moment');
   app.innerHTML = (broken ? `<div class="note" role="alert"><p>This browser won't let the app save. Your changes will be lost when you close it.</p></div>` : '') + (server && !signedIn && v !== 'signin' ? `<div class="note"><p>You're signed out. Changes are staying on this device.</p><div class="row">${btn('go', 'Sign in', { v: 'signin' })}</div></div>` : '') + views[v]();
@@ -508,9 +581,9 @@ app.addEventListener('submit', async (e) => {
     await connect(); await push(); go('today'); render();
   } catch { tell("Can't reach the server. Check your connection."); }
 });
-app.addEventListener('input', (e) => { const { in: k, ev, pf: p } = e.target.dataset, v = e.target.value; if (k) form[k] = v; if (p) pf[p] = v; if (ev) reflect()[ev] = v; });
+app.addEventListener('input', (e) => { const { in: k, ev, pf: p, gf: g, note } = e.target.dataset, v = e.target.value; if (k) form[k] = v; if (p) pf[p] = v; if (g) gf[g] = v; if (note) L.setMark(S, note.slice(0, 10), note.slice(11), { note: v }); if (ev) reflect()[ev] = v; });
 app.addEventListener('change', async (e) => {
-  if (e.target.dataset.ev) save();
+  if (e.target.dataset.ev || e.target.dataset.note) save();
   if (e.target.dataset.prompt && e.target.value) { S.prompts[e.target.dataset.prompt] = e.target.value; save(); }
   if (e.target.dataset.in === 'name' && !form.id) { const t = S.templates[L.tplKey(form.name)]; if (t) { use(t); setTimeout(render); } }
   if ('file' in e.target.dataset && e.target.files[0]) {
@@ -528,7 +601,7 @@ function beat() {
   if (document.hidden) return;
   push();
   if (typing()) return;
-  if (today() !== seen) { seen = cur = today(); picks = null; keep = null; go('today'); }
+  if (today() !== seen) { seen = cur = today(); picks = null; keep = null; gBack = false; go('today'); }
   else if (view === 'today' || (view === 'rest' && restNow()?.status === 'resting')) render();
 }
 setInterval(beat, 20000);
